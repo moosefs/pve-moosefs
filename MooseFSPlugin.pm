@@ -828,7 +828,8 @@ sub path {
     # FIX #51: TPM state files require special handling - they must be directory paths
     # Windows TPM expects specific file:// protocol paths that must be absolute
     if (defined $volname && $volname =~ /tpm/i) {
-        my $tpm_path = $class->filesystem_path($scfg, $volname, $snapname);
+        my ($tpm_path, $tpm_vmid, $tpm_vtype) =
+            $class->filesystem_path($scfg, $volname, $snapname);
 
         # For TPM state files, ensure the directory exists with proper permissions
         if ($tpm_path && $tpm_path =~ /tpmstate/) {
@@ -849,7 +850,7 @@ sub path {
             log_debug "[path] TPM state path resolved to: $tpm_path";
         }
 
-        return $tpm_path;
+        return wantarray ? ($tpm_path, $tpm_vmid, $tpm_vtype) : $tpm_path;
     }
 
     # fallback to default if bdev not enabled
@@ -902,7 +903,7 @@ sub path {
     if ($nbd && -b $nbd) {
         my ($vtype_nbd, $name_nbd, $vmid_nbd) = $class->parse_volname($volname);
         log_debug "[path] using NBD $nbd for $volname (vmid $vmid_nbd, name $name_nbd, type $vtype_nbd)";
-        return ($nbd, $vmid_nbd, $vtype_nbd);
+        return wantarray ? ($nbd, $vmid_nbd, $vtype_nbd) : $nbd;
     }
 
     log_debug "[path] no NBD found for $volname; defaulting back to filesystem_path.";
@@ -938,7 +939,8 @@ sub filesystem_path {
     # Skip NBD mapping for TPM state volumes - they need direct filesystem paths (directories)
     if ($name && $name =~ /^vm-\d+-tpmstate/) {
         log_debug "[filesystem_path] Returning direct path for TPM state volume $volname";
-        return "$scfg->{path}/images/$vmid/$name";
+        my $tpm_path = "$scfg->{path}/images/$vmid/$name";
+        return wantarray ? ($tpm_path, $vmid, $vtype) : $tpm_path;
     }
 
     # Handle snapshots for raw format in MooseFS
@@ -946,7 +948,8 @@ sub filesystem_path {
         # MooseFS supports snapshots for raw files through mfsmakesnapshot
         # Return the path to the snapshot file
         my $mountpoint = $scfg->{path};
-        return "$mountpoint/images/$vmid/snaps/$snapname/$name";
+        my $snap_path = "$mountpoint/images/$vmid/snaps/$snapname/$name";
+        return wantarray ? ($snap_path, $vmid, $vtype) : $snap_path;
     }
 
     # Only do NBD logic for raw images without snapshots
@@ -976,11 +979,12 @@ sub filesystem_path {
     if ($output =~ m|file:\s+\Q$path\E\s+;\s+device:\s+(/dev/nbd\d+)|) {
         my $nbd = $1;
         log_debug "[fs-path] Found mapped device: $nbd";
-        return $nbd;
+        return wantarray ? ($nbd, $vmid, $vtype) : $nbd;
     }
 
     log_debug "[fs-path] No mapped device found, falling back to $scfg->{path}$path";
-    return "$scfg->{path}$path";
+    my $fallback = "$scfg->{path}$path";
+    return wantarray ? ($fallback, $vmid, $vtype) : $fallback;
 }
 
 # Query mfsbdev for volume size by parsing 'mfsbdev list' output
