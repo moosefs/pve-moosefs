@@ -14,7 +14,7 @@ SOURCES=MooseFSPlugin.pm
 
 ARCH=all
 MFSBDEV_COMMIT=a25a654ab90332d11e83c0366606e4c6791aa2e2
-MFSBDEV_REPO?=git@github.com:Zorlin/moosefs-mfsbdev-patches.git
+MFSBDEV_REPO?=https://github.com/Zorlin/moosefs-mfsbdev-patches.git
 MFSBDEV_SOURCE?=
 MFSBDEV_ARCH:=$(shell dpkg --print-architecture)
 MFSBDEV_PACKAGE=pve-moosefs-mfsbdev

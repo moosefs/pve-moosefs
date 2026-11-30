@@ -65,7 +65,7 @@ This plugin enables native support for MooseFS as a storage backend in Proxmox V
 `make deb` builds the plugin and `pve-moosefs-mfsbdev` companion package.
 Build on Debian 13 with a C toolchain, Git, make, the Linux userspace headers
 and the usual Debian package tools, including Lintian. The bridge build fetches the pinned
-commit over SSH from the MooseFS source mirror. For an offline build, pass
+commit over HTTPS from the MooseFS source mirror. For an offline build, pass
 `MFSBDEV_SOURCE=/path/to/moosefs` with the pinned commit present in that
 checkout.
 
