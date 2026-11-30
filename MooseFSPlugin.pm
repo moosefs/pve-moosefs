@@ -559,32 +559,25 @@ sub map_volume {
     # Ensure $scfg is a hashref if it was passed as a storeid (though less likely for this internal func)
     $scfg = PVE::Storage::config()->{ids}->{$storeid} unless ref($scfg) eq 'HASH';
 
-    # This function's NBD mapping logic is only relevant if mfsbdev is enabled.
-    if (!ref($scfg) || !$scfg->{mfsbdev}) {
-        log_debug "[map_volume] mfsbdev not enabled or invalid scfg. Path: $scfg->{path}. Volname: $volname. Returning undef.";
-        return undef;
+    return undef if ref($scfg) ne 'HASH' || !defined($volname);
+
+    my ($vtype, $name, $vmid, undef, undef, undef, $format) = $class->parse_volname($volname);
+    if (!$scfg->{mfsbdev} || $vtype ne 'images' || $format ne 'raw' || defined($snapname)
+        || ($name && $name =~ /^vm-\d+-tpmstate/)) {
+        return scalar $class->filesystem_path($scfg, $volname, $snapname);
     }
 
-    # Return early if volname is undefined
-    unless (defined $volname) {
-        log_debug "[map_volume] volname is undefined, skipping";
-        # Or, perhaps fall back to a SUPER call if appropriate for this method
-        return $class->SUPER::activate_volume($storeid, $scfg, $volname, $snapname);
+    if ($name =~ /^vm-\d+-state-/) {
+        return scalar $class->SUPER::filesystem_path($scfg, $volname, $snapname);
     }
 
-    my ($vtype, $name, $vmid, undef, undef, $isBase, $format) = $class->parse_volname($volname);
-
-    # Skip NBD mapping for TPM state volumes - they need direct filesystem paths (directories)
-    if ($name && $name =~ /^vm-\d+-tpmstate/) {
-        log_debug "[map_volume] Skipping NBD mapping for TPM state volume $volname";
-        return $scfg->{path} . "/images/$vmid/$name";
-    }
-
-    # Only handle raw format image volumes
-    return $class->SUPER::activate_volume($storeid, $scfg, $volname, $snapname) if $vtype ne 'images' || $format ne 'raw';
-
-    # Construct the MooseFS path from the parsed components
     my $mfs_path = "/images/$vmid/$name";
+    my $full_path = "$scfg->{path}$mfs_path";
+    my $initial_size = -s $full_path;
+    if (defined($initial_size) && $initial_size > 0 && $initial_size <= 8 * 1024 * 1024) {
+        # Resolve legacy mappings if present, but do not map a small file.
+        return scalar $class->filesystem_path($scfg, $volname, $snapname);
+    }
 
     # Check if MooseFS bdev is active
     if (!moosefs_bdev_is_active($scfg)) {
@@ -624,15 +617,6 @@ sub map_volume {
         }
     }
 
-    my $path = "/images/$vmid/$name";
-
-    # Get size from the actual file on MooseFS
-    my $full_path = "$scfg->{path}$path";
-    if (!-e $full_path) {
-        log_debug "Volume file $full_path does not exist, cannot map";
-        return undef;
-    }
-
     my $size_bytes = -s $full_path;
     if (!defined $size_bytes || $size_bytes <= 0) {
         log_debug "Cannot determine size for volume $volname from file, size=$size_bytes";
@@ -650,7 +634,7 @@ sub map_volume {
         if ($@) {
             log_debug "NBD kernel module not loaded and could not be loaded: $@";
             # Fall back to regular path if NBD is not available
-            return $class->SUPER::filesystem_path($scfg, $volname, $snapname);
+            return scalar $class->SUPER::filesystem_path($scfg, $volname, $snapname);
         }
     }
 
@@ -661,7 +645,7 @@ sub map_volume {
     my $map_success = 0;
 
     for (my $attempt = 0; $attempt < $map_retries; $attempt++) {
-        my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $path, '-s', $size_bytes);
+        my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $size_bytes);
 
         $map_output = '';
         eval {
@@ -694,7 +678,7 @@ sub map_volume {
             # If we've exhausted retries or hit a different error, fall back
             if ($attempt == $map_retries - 1) {
                 log_debug "Failed to map after $map_retries attempts, falling back to filesystem path";
-                return $class->SUPER::filesystem_path($scfg, $volname, $snapname);
+                return scalar $class->SUPER::filesystem_path($scfg, $volname, $snapname);
             }
         }
     }
@@ -707,7 +691,7 @@ sub map_volume {
 
     # If we couldn't parse the output or no NBD device was found
     log_debug "No NBD device found in output: $map_output";
-    return $class->SUPER::filesystem_path($scfg, $volname, $snapname);
+    return scalar $class->SUPER::filesystem_path($scfg, $volname, $snapname);
 }
 
 sub activate_volume {
