@@ -512,15 +512,33 @@ sub alloc_image {
     return "$vmid/$name";
 }
 
-sub moosefs_bdev_has_mapping {
+sub moosefs_bdev_find_mapping {
     my ($scfg, $mfs_path) = @_;
 
-    my $mapped = 0;
+    my $device;
     run_command(mfsbdev_command($scfg, 'list'), outfunc => sub {
         my ($line) = @_;
-        $mapped = 1 if $line =~ m{^file:\s+\Q$mfs_path\E\s+;\s+device:\s+/dev/nbd[0-9]+\s+;};
+        if ($line =~ m{^file:\s+\Q$mfs_path\E\s+;\s+device:\s+(/dev/nbd[0-9]+)\s+;}) {
+            $device = $1;
+        }
     }, errmsg => "cannot verify NBD mapping for '$mfs_path'");
-    return $mapped;
+    return $device;
+}
+
+sub moosefs_bdev_lookup_mapping {
+    my ($scfg, $mfs_path, $wait_for_mapping) = @_;
+
+    for my $attempt (1 .. 3) {
+        my $device = eval { moosefs_bdev_find_mapping($scfg, $mfs_path) };
+        my $error = $@;
+        if (!$error) {
+            return $device if $device || !$wait_for_mapping || $attempt == 3;
+        } else {
+            die "MooseFS NBD lookup failed for '$mfs_path': $error" if $attempt == 3;
+            log_debug "MooseFS NBD lookup attempt $attempt failed for '$mfs_path': $error";
+        }
+        select(undef, undef, undef, 0.5);
+    }
 }
 
 sub moosefs_bdev_unmap_verified {
@@ -528,14 +546,14 @@ sub moosefs_bdev_unmap_verified {
 
     my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
     return 0 if !-e $socket && !-l $socket;
-    return 0 if !moosefs_bdev_has_mapping($scfg, $mfs_path);
+    return 0 if !moosefs_bdev_find_mapping($scfg, $mfs_path);
 
     eval {
         run_command(mfsbdev_command($scfg, 'unmap', '-f', $mfs_path),
             errmsg => "cannot unmap MooseFS device '$mfs_path'");
     };
     my $unmap_error = $@;
-    if (moosefs_bdev_has_mapping($scfg, $mfs_path)) {
+    if (moosefs_bdev_find_mapping($scfg, $mfs_path)) {
         die "MooseFS device '$mfs_path' is still mapped after unmap: $unmap_error\n";
     }
     return 1;
@@ -667,37 +685,10 @@ sub map_volume {
         moosefs_start_bdev($scfg);
     }
 
-    # FIX #54: Check if the volume is already mapped (with retry to handle race conditions)
-    my $max_retries = 3;
-    my $retry_delay = 0.5; # seconds
-
-    for (my $attempt = 0; $attempt < $max_retries; $attempt++) {
-        my $list_cmd = mfsbdev_command($scfg, 'list');
-        my $list_output = '';
-        eval {
-            run_command($list_cmd, outfunc => sub { $list_output .= shift; }, errmsg => 'mfsbdev list failed');
-        };
-        if ($@) {
-            log_debug "Failed to list MooseFS block devices: $@";
-            last; # Break out of retry loop on list failure
-        }
-
-        # improved parsing: scan each line, allow any spacing/order
-        for my $line (split /\r?\n/, $list_output) {
-            # match "file: <path>" then later "device: /dev/nbdX" on the same line
-            if ($line =~ /\bfile:\s*\Q$mfs_path\E\b.*?\bdevice:\s*(\/dev\/nbd\d+)/) {
-                my $nbd_path = $1;
-                log_debug "Found existing NBD device $nbd_path for volume $volname via improved parsing (attempt $attempt)";
-                verify_nbd_geometry($full_path, $nbd_path);
-                return $nbd_path;
-            }
-        }
-
-        # If not found and we have retries left, wait before checking again
-        if ($attempt < $max_retries - 1) {
-            log_debug "Volume $volname not yet mapped, retrying in ${retry_delay}s (attempt $attempt)";
-            select(undef, undef, undef, $retry_delay);
-        }
+    # Wait briefly for another operation that may be establishing the mapping.
+    if (my $nbd = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 1)) {
+        verify_nbd_geometry($full_path, $nbd);
+        return $nbd;
     }
 
     my $size_bytes = -s $full_path;
@@ -899,6 +890,7 @@ sub path {
         }
     };
     if ($@) {
+        die $@ if $@ =~ /^MooseFS NBD (?:geometry check|lookup) failed /;
         log_debug "[path] Vol: $volname. Error calling/processing volume_size_info: $@. Proceeding without size check for small disk.";
         # Fallthrough to NBD logic if size check fails, rather than assuming it's small.
     }
@@ -913,7 +905,7 @@ sub path {
     my $nbd = eval { $class->map_volume($storeid, $scfg, $volname, $snapname) };
     if ($@) {
         die $@ if is_nbd_lock_conflict($@) || is_nbd_slot_exhaustion($@)
-            || $@ =~ /^MooseFS NBD geometry check failed /;
+            || $@ =~ /^MooseFS NBD (?:geometry check|lookup) failed /;
         log_debug "[path] map_volume error for $volname: $@";
         return $class->filesystem_path($scfg, $volname, $snapname);
     }
@@ -984,18 +976,7 @@ sub filesystem_path {
         moosefs_start_bdev($scfg);
     }
 
-    my $cmd = mfsbdev_command($scfg, 'list');
-    my $output = '';
-    eval {
-        run_command($cmd, outfunc => sub { $output .= shift; }, errmsg => 'mfsbdev list failed');
-    };
-    if ($@) {
-        log_debug "[fs-path] mfsbdev list failed: $@";
-        return $class->SUPER::filesystem_path($scfg, $volname, $snapname);
-    }
-
-    if ($output =~ m|file:\s+\Q$path\E\s+;\s+device:\s+(/dev/nbd\d+)|) {
-        my $nbd = $1;
+    if (my $nbd = moosefs_bdev_lookup_mapping($scfg, $path, 0)) {
         verify_nbd_geometry("$scfg->{path}$path", $nbd);
         log_debug "[fs-path] Found mapped device: $nbd";
         return wantarray ? ($nbd, $vmid, $vtype) : $nbd;
