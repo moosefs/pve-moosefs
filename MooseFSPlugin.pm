@@ -1082,92 +1082,6 @@ sub volume_resize {
     return undef;
 }
 
-# Helper function to execute operations with NBD device temporarily unmapped
-# This is critical for snapshot operations to avoid crashing the NBD daemon
-sub with_nbd_unmapped {
-    my ($class, $scfg, $volname, $operation) = @_;
-
-    my ($vtype, $name, $vmid, undef, undef, $isBase, $format) = $class->parse_volname($volname);
-
-    # Only apply NBD unmapping logic for raw images in mfsbdev mode
-    if ($vtype ne 'images' || $format ne 'raw' || !$scfg->{mfsbdev}) {
-        return $operation->();
-    }
-
-    # Untaint the path components for taint mode (required for vzdump)
-    # vmid and name are already validated by parse_volname
-    die "Invalid vmid" unless $vmid =~ /^(\d+)$/;
-    $vmid = $1;
-    die "Invalid volume name" unless $name =~ /^([-\w.]+)$/;
-    $name = $1;
-
-    my $mfs_path = "/images/$vmid/$name";
-    my $was_mapped = 0;
-    my $nbd_device = undef;
-
-    # Check if currently mapped to an NBD device
-    if (moosefs_bdev_is_active($scfg)) {
-        my $list_cmd = mfsbdev_command($scfg, 'list');
-        my $list_output = '';
-        eval {
-            run_command($list_cmd, outfunc => sub { $list_output .= shift; }, errmsg => 'mfsbdev list failed');
-        };
-
-        # Parse mfsbdev list output to find if this volume is mapped
-        for my $line (split /\r?\n/, $list_output) {
-            if ($line =~ /\bfile:\s*\Q$mfs_path\E\b.*?\bdevice:\s*(\/dev\/nbd\d+)/) {
-                $was_mapped = 1;
-                $nbd_device = $1;
-                log_debug "[with_nbd_unmapped] Volume $volname is mapped to $nbd_device, unmapping before snapshot operation";
-
-                # Unmap the device to prevent NBD daemon crash during snapshot
-                my $unmap_cmd = mfsbdev_command($scfg, 'unmap', '-f', $mfs_path);
-                run_command($unmap_cmd, errmsg => "Failed to unmap $mfs_path before snapshot operation");
-                last;
-            }
-        }
-    }
-
-    # Execute the snapshot operation with NBD unmapped
-    my $result = eval { $operation->() };
-    my $error = $@;
-
-    # Remap if it was mapped before
-    if ($was_mapped) {
-        log_debug "[with_nbd_unmapped] Remapping volume $volname after snapshot operation";
-
-        # Untaint scfg path for taint mode
-        my $storage_path = $scfg->{path};
-        die "Invalid storage path" unless $storage_path =~ /^(\/[-\w\/]+)$/;
-        $storage_path = $1;
-
-        # Get size from the actual file on MooseFS
-        my $image_file = "$storage_path$mfs_path";
-        if (!-e $image_file) {
-            log_debug "[with_nbd_unmapped] ERROR: Image file $image_file missing, cannot remap";
-            die "Cannot remap volume after snapshot: image file missing at $image_file";
-        }
-
-        my $size_bytes = -s $image_file;
-        if (!defined $size_bytes || $size_bytes <= 0) {
-            log_debug "[with_nbd_unmapped] ERROR: Invalid size for image file: $size_bytes";
-            die "Cannot remap volume after snapshot: invalid file size";
-        }
-
-        my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $size_bytes);
-        eval { run_command($map_cmd, errmsg => "Failed to remap $mfs_path after snapshot operation"); };
-        if ($@) {
-            log_debug "[with_nbd_unmapped] ERROR: Failed to remap after snapshot: $@";
-            die "Snapshot operation succeeded but failed to remap NBD device: $@";
-        }
-
-        log_debug "[with_nbd_unmapped] Successfully remapped $volname to NBD device";
-    }
-
-    die $error if $error;
-    return $result;
-}
-
 sub volume_snapshot {
     my ($class, $scfg, $storeid, $volname, $snap) = @_;
 
@@ -1224,18 +1138,24 @@ sub volume_snapshot_rollback {
         return PVE::Storage::Plugin::volume_snapshot_rollback(@_);
     }
 
-    # Wrap the snapshot rollback with NBD unmapping to prevent daemon crashes
-    return $class->with_nbd_unmapped($scfg, $volname, sub {
-        my $mountpoint = $scfg->{path};
+    die "snapshots not supported for this storage type" if $storageType ne 'images';
 
-        my $snapdir = "$mountpoint/images/$vmid/snaps/$snap";
+    ($vmid) = $vmid =~ /\A([0-9]+)\z/ or die "invalid snapshot volume owner\n";
+    ($name) = $name =~ /\A([-\w.]+)\z/ or die "invalid snapshot volume name\n";
+    ($snap) = $snap =~ /\A([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\z/
+        or die "invalid snapshot name\n";
 
-        my $cmd = ['/usr/bin/mfsmakesnapshot', '-o', "$snapdir/$name", "$mountpoint/images/$vmid/$name"];
+    my $image_dir = "$scfg->{path}/images/$vmid";
+    my $snapshot = "$image_dir/snaps/$snap/$name";
+    die "MooseFS snapshot '$snapshot' does not exist\n" if !-f $snapshot;
 
-        run_command($cmd, errmsg => 'An error occurred while restoring the snapshot');
+    # PVE stops the guest before rollback. Release any leftover mapping so
+    # activation opens the restored file through a fresh bridge handle.
+    moosefs_bdev_unmap_verified($scfg, "/images/$vmid/$name") if $scfg->{mfsbdev};
+    run_command(['/usr/bin/mfsmakesnapshot', '-o', $snapshot, "$image_dir/$name"],
+        errmsg => 'An error occurred while restoring the snapshot');
 
-        return undef;
-    });
+    return undef;
 }
 
 sub volume_export {
