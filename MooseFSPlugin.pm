@@ -563,6 +563,27 @@ sub is_nbd_slot_exhaustion {
     return $message =~ /can't find free NBD device/;
 }
 
+sub verify_nbd_geometry {
+    my ($backing_path, $nbd_path) = @_;
+
+    my ($device) = $nbd_path =~ m{^/dev/(nbd[0-9]+)$};
+    my $prefix = "MooseFS NBD geometry check failed for $backing_path on $nbd_path";
+    die "$prefix: invalid NBD device\n" if !defined($device);
+
+    my $file_size = -s $backing_path;
+    my $sectors = eval { PVE::Tools::file_read_firstline("/sys/class/block/$device/size") };
+    die "$prefix: cannot read the backing file or kernel device size\n"
+        if !defined($file_size) || !defined($sectors) || $sectors !~ /^[0-9]+$/ || !$sectors;
+
+    my $device_size = $sectors * 512;
+    return if $file_size == $device_size;
+
+    my $recovery = $file_size > $device_size
+        ? 'retry the grow at the current backing file size'
+        : 'stop all users of the device, then unmap and remap it offline';
+    die "$prefix: backing file is $file_size bytes, kernel device is $device_size bytes; $recovery\n";
+}
+
 sub map_volume {
     my ($class, $storeid, $scfg, $volname, $snapname) = @_;
 
@@ -616,6 +637,7 @@ sub map_volume {
             if ($line =~ /\bfile:\s*\Q$mfs_path\E\b.*?\bdevice:\s*(\/dev\/nbd\d+)/) {
                 my $nbd_path = $1;
                 log_debug "Found existing NBD device $nbd_path for volume $volname via improved parsing (attempt $attempt)";
+                verify_nbd_geometry($full_path, $nbd_path);
                 return $nbd_path;
             }
         }
@@ -880,7 +902,8 @@ sub path {
 
     my $nbd = eval { $class->map_volume($storeid, $scfg, $volname, $snapname) };
     if ($@) {
-        die $@ if is_nbd_lock_conflict($@) || is_nbd_slot_exhaustion($@);
+        die $@ if is_nbd_lock_conflict($@) || is_nbd_slot_exhaustion($@)
+            || $@ =~ /^MooseFS NBD geometry check failed /;
         log_debug "[path] map_volume error for $volname: $@";
         return $class->filesystem_path($scfg, $volname, $snapname);
     }
@@ -963,6 +986,7 @@ sub filesystem_path {
 
     if ($output =~ m|file:\s+\Q$path\E\s+;\s+device:\s+(/dev/nbd\d+)|) {
         my $nbd = $1;
+        verify_nbd_geometry("$scfg->{path}$path", $nbd);
         log_debug "[fs-path] Found mapped device: $nbd";
         return wantarray ? ($nbd, $vmid, $vtype) : $nbd;
     }
