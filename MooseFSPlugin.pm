@@ -4,6 +4,8 @@ use strict;
 use warnings;
 
 use Data::Dumper qw(Dumper);
+use Digest::SHA qw(sha256_hex);
+use File::Temp ();
 use IO::File;
 use IO::Socket::UNIX;
 use File::Path;
@@ -107,49 +109,61 @@ sub moosefs_start_bdev {
     if ($scfg->{mfsnbdlink}) {
         File::Path::make_path(dirname($scfg->{mfsnbdlink}), { mode => 0755 });
     }
-    my $cmd = mfsbdev_command($scfg, 'start', '-H', $mfsmaster);
-    
-    # mfsbdev requires -S parameter, use '/' if no subfolder specified
-    if (defined $mfssubfolder && $mfssubfolder ne '') {
-        push @$cmd, '-S', $mfssubfolder;
-    } else {
-        push @$cmd, '-S', '/';
-    }
-    
-    # Add port if specified (mfsbdev uses -P for port)
-    if (defined $mfsport) {
-        push @$cmd, '-P', $mfsport;
-    }
-    
-    # Add password if specified
-    if (defined $mfspassword) {
-        push @$cmd, '-p', $mfspassword;
-    }
-    
-    push @$cmd, '-o', 'mfsioretries=99999999';
+    my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
+    my $unit = 'pve-moosefs-bdev-' . sha256_hex($socket) . '.service';
+    my $cmd = mfsbdev_command($scfg, 'start', '-F', '-H', $mfsmaster,
+        '-S', $mfssubfolder || '/', '-o', 'mfsioretries=99999999');
+    push @$cmd, '-P', $mfsport if defined($mfsport);
 
-    eval { run_command($cmd, errmsg => 'mfsbdev start failed'); };
-    if ($@) {
-        my $error = $@;
+    # ExecStop is parsed as a unit command line. Quote the socket as one
+    # argument and disable environment expansion in it.
+    my $stop_socket = $socket;
+    $stop_socket =~ s{([^a-zA-Z0-9/_.%-])}{sprintf '\x%02x', ord($1)}ge;
+    my @service = ('/usr/bin/systemd-run', '--quiet', '--collect',
+        '--expand-environment=no', '--unit', $unit, '--property=Type=exec',
+        '--description', "MooseFS NBD bridge ($socket)",
+        qq{--property=ExecStop=:/usr/sbin/mfsbdev stop -l "$stop_socket"});
+    my $credential;
+    if (defined($mfspassword)) {
+        # Keep passwords out of the transient unit's command line and metadata.
+        $credential = File::Temp->new(DIR => '/run');
+        print {$credential} $mfspassword or die "cannot write mfsbdev credential: $!\n";
+        close($credential) or die "cannot close mfsbdev credential: $!\n";
+        push @service, '--property=LoadCredential=moosefs-password:' . $credential->filename;
+        # Pass the original password as-is. mfsbdev -x strips line endings and
+        # rejects single-character passwords in some supported versions.
+        $cmd = ['/usr/bin/perl', '-e', q{
+            my $file = "$ENV{CREDENTIALS_DIRECTORY}/moosefs-password";
+            open(my $credential, '<', $file) or die "cannot open credential: $!";
+            local $/;
+            my $password = <$credential> // '';
+            close($credential) or die "cannot close credential: $!";
+            exec { $ARGV[0] } @ARGV, '-p', $password or die "cannot exec mfsbdev: $!";
+        }, '--', @$cmd];
+    }
 
-        # If socket already exists, mfsbdev is already running - this is fine
-        if ($error =~ /Address already in use/ && moosefs_bdev_is_active($scfg)) {
-            log_debug "[moosefs_start_bdev] mfsbdev already running (socket in use), continuing";
-            return;
+    eval {
+        run_command([@service, '--', @$cmd], timeout => 10,
+            errmsg => "cannot start mfsbdev service $unit");
+    };
+    my $start_error = $@;
+
+    # Type=exec confirms execution. The bridge is ready once it answers list.
+    # Another caller may have started the same unit while we were checking.
+    my $deadline = time() + 10;
+    do {
+        if (moosefs_bdev_is_active($scfg)) {
+            eval {
+                run_command(mfsbdev_command($scfg, 'list'), timeout => 2,
+                    outfunc => sub {}, errfunc => sub {});
+            };
+            return if !$@;
         }
+        select(undef, undef, undef, 0.1);
+    } while (time() < $deadline);
 
-        # Provide helpful context if mfsbdev start fails
-        if ($error =~ /can't resolve hostname|connection refused|no route to host|network unreachable/i) {
-            die "Failed to start mfsbdev: Cannot connect to MooseFS master '$mfsmaster' on port " . ($mfsport // '9421') . ".\n" .
-                "Please verify:\n" .
-                "  1. MooseFS master server is running\n" .
-                "  2. Hostname '$mfsmaster' resolves correctly\n" .
-                "  3. Port " . ($mfsport // '9421') . " is accessible from this host\n" .
-                "  4. Network connectivity to the MooseFS master\n\n" .
-                "Original error: $error";
-        }
-        die $error;
-    }
+    die $start_error if $start_error;
+    die "mfsbdev service $unit did not become ready for $socket; check its journal\n";
 }
 
 sub moosefs_stop_bdev {
