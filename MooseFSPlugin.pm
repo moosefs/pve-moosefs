@@ -54,12 +54,19 @@ sub moosefs_is_mounted {
     return undef;
 }
 
-# Returns true only if /dev/mfs/nbdsock exists _and_ we can open() it as a UNIX stream.
+# Apply the same daemon selection to every mfsbdev operation.
+sub mfsbdev_command {
+    my ($scfg, $operation, @args) = @_;
+    my @socket = $scfg->{mfsnbdlink} ? ('-l', $scfg->{mfsnbdlink}) : ();
+    return ['/usr/sbin/mfsbdev', $operation, @socket, @args];
+}
+
+# A daemon is active only if we can connect to its configured socket.
 sub moosefs_bdev_is_active {
     my ($scfg) = @_;
     die "Invalid config: expected hashref" unless ref($scfg) eq 'HASH';
 
-    my $sockpath = '/dev/mfs/nbdsock';
+    my $sockpath = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
 
     # Quick check: does the file exist and is it a socket?
     return unless -e $sockpath && -S $sockpath;
@@ -89,15 +96,18 @@ sub moosefs_start_bdev {
     return if moosefs_bdev_is_active($scfg);
 
     # Ensure NBD module is loaded before starting mfsbdev
-    my $nbd_loaded = system("lsmod | grep -q '^nbd '") == 0;
+    my $nbd_loaded = -d "/sys/module/nbd";
     if (!$nbd_loaded) {
-        eval { run_command(['modprobe', 'nbd', 'max_part=16'], errmsg => 'Failed to load nbd module'); };
+        eval { run_command(['/usr/sbin/modprobe', 'nbd', 'max_part=16'], errmsg => 'Failed to load nbd module'); };
         if ($@) {
             die "Cannot start mfsbdev: NBD kernel module not loaded. Please run: modprobe nbd max_part=16\n";
         }
     }
 
-    my $cmd = ['/usr/sbin/mfsbdev', 'start', '-H', $mfsmaster];
+    if ($scfg->{mfsnbdlink}) {
+        File::Path::make_path(dirname($scfg->{mfsnbdlink}), { mode => 0755 });
+    }
+    my $cmd = mfsbdev_command($scfg, 'start', '-H', $mfsmaster);
     
     # mfsbdev requires -S parameter, use '/' if no subfolder specified
     if (defined $mfssubfolder && $mfssubfolder ne '') {
@@ -123,7 +133,7 @@ sub moosefs_start_bdev {
         my $error = $@;
 
         # If socket already exists, mfsbdev is already running - this is fine
-        if ($error =~ /Address already in use/) {
+        if ($error =~ /Address already in use/ && moosefs_bdev_is_active($scfg)) {
             log_debug "[moosefs_start_bdev] mfsbdev already running (socket in use), continuing";
             return;
         }
@@ -145,7 +155,7 @@ sub moosefs_start_bdev {
 sub moosefs_stop_bdev {
     my ($scfg) = @_;
 
-    my $cmd = ['/usr/sbin/mfsbdev', 'stop'];
+    my $cmd = mfsbdev_command($scfg, 'stop');
 
     run_command($cmd, errmsg => 'mfsbdev stop failed');
 }
@@ -469,10 +479,10 @@ sub alloc_image {
     }
 
     # Check if NBD module is loaded before trying to map
-    my $nbd_loaded = system("lsmod | grep -q '^nbd '") == 0;
+    my $nbd_loaded = -d "/sys/module/nbd";
     if (!$nbd_loaded) {
         # Try to load the nbd module
-        eval { run_command(['modprobe', 'nbd', 'max_part=16'], errmsg => 'Failed to load nbd module'); };
+        eval { run_command(['/usr/sbin/modprobe', 'nbd', 'max_part=16'], errmsg => 'Failed to load nbd module'); };
         if ($@) {
             # Clean up the file we just created
             unlink $full_path;
@@ -481,9 +491,7 @@ sub alloc_image {
     }
 
     # Now map the file to an NBD device
-    my $cmd = $scfg->{mfsnbdlink}
-        ? ['/usr/sbin/mfsbdev', 'map', '-l', $scfg->{mfsnbdlink}, '-f', $path, '-s', $size_bytes]
-        : ['/usr/sbin/mfsbdev', 'map', '-f', $path, '-s', $size_bytes];
+    my $cmd = mfsbdev_command($scfg, 'map', '-f', $path, '-s', $size_bytes);
     eval { run_command($cmd, errmsg => 'mfsbdev map failed'); };
     if ($@) {
         # Clean up the file on mapping failure
@@ -533,18 +541,14 @@ sub free_image {
         log_debug "[free_image] Path '$resolved_path' indicates NBD. Proceeding with mfsbdev unmap for $mfs_internal_path.";
 
         if (-e $image_file_path) { # Should generally exist if it was mapped
-            my $cmd_unmap = $scfg->{mfsnbdlink}
-                ? ['/usr/sbin/mfsbdev', 'unmap', '-l', $scfg->{mfsnbdlink}, '-f', $mfs_internal_path]
-                : ['/usr/sbin/mfsbdev', 'unmap', '-f', $mfs_internal_path];
+            my $cmd_unmap = mfsbdev_command($scfg, 'unmap', '-f', $mfs_internal_path);
             run_command($cmd_unmap, errmsg => "mfsbdev unmap -f $mfs_internal_path failed");
 
             log_debug "[free_image] Unmap for $volname ($mfs_internal_path) presumably successful. Unlinking image file.";
             unlink $image_file_path or log_debug "[free_image] Failed to unlink $image_file_path post-unmap: $!" if -e $image_file_path;
         } else {
             log_debug "[free_image] Vol: $volname resolved to NBD '$resolved_path', but image $image_file_path MISSING. Attempting unmap for $mfs_internal_path.";
-            my $cmd_unmap_missing = $scfg->{mfsnbdlink}
-                ? ['/usr/sbin/mfsbdev', 'unmap', '-l', $scfg->{mfsnbdlink}, '-f', $mfs_internal_path]
-                : ['/usr/sbin/mfsbdev', 'unmap', '-f', $mfs_internal_path];
+            my $cmd_unmap_missing = mfsbdev_command($scfg, 'unmap', '-f', $mfs_internal_path);
             eval { run_command($cmd_unmap_missing, errmsg => "mfsbdev unmap -f $mfs_internal_path attempted (image file was missing)"); };
             if ($@) { log_debug "[free_image] Unmap attempt for missing image $mfs_internal_path resulted in error (possibly expected): $@"; }
         }
@@ -618,7 +622,7 @@ sub map_volume {
     my $retry_delay = 0.5; # seconds
 
     for (my $attempt = 0; $attempt < $max_retries; $attempt++) {
-        my $list_cmd = ['/usr/sbin/mfsbdev', 'list'];
+        my $list_cmd = mfsbdev_command($scfg, 'list');
         my $list_output = '';
         eval {
             run_command($list_cmd, outfunc => sub { $list_output .= shift; }, errmsg => 'mfsbdev list failed');
@@ -664,10 +668,10 @@ sub map_volume {
     log_debug "Activating volume $volname with size $size_bytes bytes ($size_kib KiB)";
 
     # Check if NBD module is loaded before trying to map
-    my $nbd_loaded = system("lsmod | grep -q '^nbd '") == 0;
+    my $nbd_loaded = -d "/sys/module/nbd";
     if (!$nbd_loaded) {
         # Try to load the nbd module
-        eval { run_command(['modprobe', 'nbd', 'max_part=16'], errmsg => 'Failed to load nbd module'); };
+        eval { run_command(['/usr/sbin/modprobe', 'nbd', 'max_part=16'], errmsg => 'Failed to load nbd module'); };
         if ($@) {
             log_debug "NBD kernel module not loaded and could not be loaded: $@";
             # Fall back to regular path if NBD is not available
@@ -682,9 +686,7 @@ sub map_volume {
     my $map_success = 0;
 
     for (my $attempt = 0; $attempt < $map_retries; $attempt++) {
-        my $map_cmd = $scfg->{mfsnbdlink}
-            ? ['/usr/sbin/mfsbdev', 'map', '-l', $scfg->{mfsnbdlink}, '-f', $path, '-s', $size_bytes]
-            : ['/usr/sbin/mfsbdev', 'map', '-f', $path, '-s', $size_bytes];
+        my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $path, '-s', $size_bytes);
 
         $map_output = '';
         eval {
@@ -770,7 +772,7 @@ sub deactivate_volume {
 
     # Check if the device is actually mapped before trying to unmap
     if (moosefs_bdev_is_active($scfg)) {
-        my $list_cmd = ['/usr/sbin/mfsbdev', 'list'];
+        my $list_cmd = mfsbdev_command($scfg, 'list');
         my $list_output = '';
         eval {
             run_command($list_cmd, outfunc => sub { $list_output .= shift; }, errmsg => 'mfsbdev list failed');
@@ -796,7 +798,7 @@ sub deactivate_volume {
 
     log_debug "Deactivating volume $volname";
 
-    my $cmd = ['/usr/sbin/mfsbdev', 'unmap', '-f', $path];
+    my $cmd = mfsbdev_command($scfg, 'unmap', '-f', $path);
 
     eval { run_command($cmd, errmsg => "can't unmap MooseFS device '$path'"); };
     if ($@) {
@@ -966,7 +968,7 @@ sub filesystem_path {
         moosefs_start_bdev($scfg);
     }
 
-    my $cmd = ['/usr/sbin/mfsbdev', 'list'];
+    my $cmd = mfsbdev_command($scfg, 'list');
     my $output = '';
     eval {
         run_command($cmd, outfunc => sub { $output .= shift; }, errmsg => 'mfsbdev list failed');
@@ -993,9 +995,7 @@ sub get_mfsbdev_size {
 
     return undef unless moosefs_bdev_is_active($scfg);
 
-    my $list_cmd = $scfg->{mfsnbdlink}
-        ? ['/usr/sbin/mfsbdev', 'list', '-l', $scfg->{mfsnbdlink}]
-        : ['/usr/sbin/mfsbdev', 'list'];
+    my $list_cmd = mfsbdev_command($scfg, 'list');
 
     my $list_output = '';
     eval {
@@ -1051,7 +1051,7 @@ sub volume_resize {
     # Step 1: Check if volume is currently mapped and unmap it
     my $was_mapped = 0;
     if (moosefs_bdev_is_active($scfg)) {
-        my $list_cmd = ['/usr/sbin/mfsbdev', 'list'];
+        my $list_cmd = mfsbdev_command($scfg, 'list');
         my $list_output = '';
         eval {
             run_command($list_cmd, outfunc => sub { $list_output .= shift; }, errmsg => 'mfsbdev list failed');
@@ -1064,9 +1064,7 @@ sub volume_resize {
                 log_debug "[volume_resize] Volume is currently mapped, unmapping for resize";
 
                 # Unmap before resize
-                my $unmap_cmd = $scfg->{mfsnbdlink}
-                    ? ['/usr/sbin/mfsbdev', 'unmap', '-l', $scfg->{mfsnbdlink}, '-f', $mfs_path]
-                    : ['/usr/sbin/mfsbdev', 'unmap', '-f', $mfs_path];
+                my $unmap_cmd = mfsbdev_command($scfg, 'unmap', '-f', $mfs_path);
                 run_command($unmap_cmd, errmsg => "Failed to unmap volume before resize");
                 last;
             }
@@ -1084,9 +1082,7 @@ sub volume_resize {
         if ($was_mapped) {
             log_debug "[volume_resize] Resize failed, attempting to remap volume";
             eval {
-                my $remap_cmd = $scfg->{mfsnbdlink}
-                    ? ['/usr/sbin/mfsbdev', 'map', '-l', $scfg->{mfsnbdlink}, '-f', $mfs_path, '-s', (-s $full_path)]
-                    : ['/usr/sbin/mfsbdev', 'map', '-f', $mfs_path, '-s', (-s $full_path)];
+                my $remap_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', (-s $full_path));
                 run_command($remap_cmd);
             };
         }
@@ -1096,9 +1092,7 @@ sub volume_resize {
     # Step 3: Remap with new size if it was mapped before
     if ($was_mapped) {
         log_debug "[volume_resize] Remapping volume with new size";
-        my $map_cmd = $scfg->{mfsnbdlink}
-            ? ['/usr/sbin/mfsbdev', 'map', '-l', $scfg->{mfsnbdlink}, '-f', $mfs_path, '-s', $size_bytes]
-            : ['/usr/sbin/mfsbdev', 'map', '-f', $mfs_path, '-s', $size_bytes];
+        my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $size_bytes);
         run_command($map_cmd, errmsg => 'mfsbdev map failed after resize');
     }
 
@@ -1132,9 +1126,7 @@ sub with_nbd_unmapped {
 
     # Check if currently mapped to an NBD device
     if (moosefs_bdev_is_active($scfg)) {
-        my $list_cmd = $scfg->{mfsnbdlink}
-            ? ['/usr/sbin/mfsbdev', 'list', '-l', $scfg->{mfsnbdlink}]
-            : ['/usr/sbin/mfsbdev', 'list'];
+        my $list_cmd = mfsbdev_command($scfg, 'list');
         my $list_output = '';
         eval {
             run_command($list_cmd, outfunc => sub { $list_output .= shift; }, errmsg => 'mfsbdev list failed');
@@ -1148,9 +1140,7 @@ sub with_nbd_unmapped {
                 log_debug "[with_nbd_unmapped] Volume $volname is mapped to $nbd_device, unmapping before snapshot operation";
 
                 # Unmap the device to prevent NBD daemon crash during snapshot
-                my $unmap_cmd = $scfg->{mfsnbdlink}
-                    ? ['/usr/sbin/mfsbdev', 'unmap', '-l', $scfg->{mfsnbdlink}, '-f', $mfs_path]
-                    : ['/usr/sbin/mfsbdev', 'unmap', '-f', $mfs_path];
+                my $unmap_cmd = mfsbdev_command($scfg, 'unmap', '-f', $mfs_path);
                 run_command($unmap_cmd, errmsg => "Failed to unmap $mfs_path before snapshot operation");
                 last;
             }
@@ -1183,9 +1173,7 @@ sub with_nbd_unmapped {
             die "Cannot remap volume after snapshot: invalid file size";
         }
 
-        my $map_cmd = $scfg->{mfsnbdlink}
-            ? ['/usr/sbin/mfsbdev', 'map', '-l', $scfg->{mfsnbdlink}, '-f', $mfs_path, '-s', $size_bytes]
-            : ['/usr/sbin/mfsbdev', 'map', '-f', $mfs_path, '-s', $size_bytes];
+        my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $size_bytes);
         eval { run_command($map_cmd, errmsg => "Failed to remap $mfs_path after snapshot operation"); };
         if ($@) {
             log_debug "[with_nbd_unmapped] ERROR: Failed to remap after snapshot: $@";
@@ -1287,7 +1275,7 @@ sub volume_export {
 
             # Check if volume is currently mapped to NBD
             if (moosefs_bdev_is_active($scfg)) {
-                my $list_cmd = ['/usr/sbin/mfsbdev', 'list'];
+                my $list_cmd = mfsbdev_command($scfg, 'list');
                 my $list_output = '';
                 eval {
                     run_command($list_cmd, outfunc => sub { $list_output .= shift; }, errmsg => 'mfsbdev list failed');
@@ -1304,9 +1292,7 @@ sub volume_export {
 
                 if ($is_mapped) {
                     log_debug "[volume_export] Unmapping NBD device for $volname before migration export";
-                    my $unmap_cmd = $scfg->{mfsnbdlink}
-                        ? ['/usr/sbin/mfsbdev', 'unmap', '-l', $scfg->{mfsnbdlink}, '-f', $mfs_path]
-                        : ['/usr/sbin/mfsbdev', 'unmap', '-f', $mfs_path];
+                    my $unmap_cmd = mfsbdev_command($scfg, 'unmap', '-f', $mfs_path);
                     eval { run_command($unmap_cmd, errmsg => "Failed to unmap $mfs_path before export"); };
                     if ($@) {
                         log_debug "[volume_export] WARNING: Failed to unmap volume before export: $@";
@@ -1391,9 +1377,7 @@ sub volume_import {
             }
 
             # Map the volume to an NBD device
-            my $map_cmd = $scfg->{mfsnbdlink}
-                ? ['/usr/sbin/mfsbdev', 'map', '-l', $scfg->{mfsnbdlink}, '-f', $mfs_path, '-s', $actual_size_bytes]
-                : ['/usr/sbin/mfsbdev', 'map', '-f', $mfs_path, '-s', $actual_size_bytes];
+            my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $actual_size_bytes);
 
             eval { run_command($map_cmd, errmsg => "Failed to remap $mfs_path after import"); };
             if ($@) {
