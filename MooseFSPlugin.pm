@@ -480,6 +480,35 @@ sub alloc_image {
     return "$vmid/$name";
 }
 
+sub moosefs_bdev_has_mapping {
+    my ($scfg, $mfs_path) = @_;
+
+    my $mapped = 0;
+    run_command(mfsbdev_command($scfg, 'list'), outfunc => sub {
+        my ($line) = @_;
+        $mapped = 1 if $line =~ m{^file:\s+\Q$mfs_path\E\s+;\s+device:\s+/dev/nbd[0-9]+\s+;};
+    }, errmsg => "cannot verify NBD mapping for '$mfs_path'");
+    return $mapped;
+}
+
+sub moosefs_bdev_unmap_verified {
+    my ($scfg, $mfs_path) = @_;
+
+    my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
+    return 0 if !-e $socket && !-l $socket;
+    return 0 if !moosefs_bdev_has_mapping($scfg, $mfs_path);
+
+    eval {
+        run_command(mfsbdev_command($scfg, 'unmap', '-f', $mfs_path),
+            errmsg => "cannot unmap MooseFS device '$mfs_path'");
+    };
+    my $unmap_error = $@;
+    if (moosefs_bdev_has_mapping($scfg, $mfs_path)) {
+        die "MooseFS device '$mfs_path' is still mapped after unmap: $unmap_error\n";
+    }
+    return 1;
+}
+
 sub free_image {
     my ($class, $storeid, $scfg, $volname, $isBase, $format_param) = @_;
 
@@ -494,45 +523,17 @@ sub free_image {
     # We typically rely on $vol_format if available for internal logic.
     my ($vtype, $parsed_name, $vmid, undef, undef, undef, $vol_format) = $class->parse_volname($volname);
 
-    # Fallback to SUPER for non-mfsbdev storage or non-image types
-    if (!$scfg->{mfsbdev} || $vtype ne 'images') {
-        my $reason = !$scfg->{mfsbdev} ? "mfsbdev_disabled" : "vtype_not_images ('$vtype')";
-        log_debug "[free_image] Vol: $volname. Reason: $reason. Using SUPER::free_image.";
-        return $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param);
-    }
+    return $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param)
+        if !$scfg->{mfsbdev} || $vtype ne 'images' || $vol_format ne 'raw'
+        || $parsed_name =~ /^vm-\d+-(?:state-|tpmstate)/;
 
-    # --- mfsbdev is ON and vtype IS 'images' ---
     my $mfs_internal_path = "/images/$vmid/$parsed_name";
-    my $image_file_path   = "$scfg->{path}$mfs_internal_path";
+    my $image_file_path = "$scfg->{path}$mfs_internal_path";
+    return $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param)
+        if !moosefs_bdev_unmap_verified($scfg, $mfs_internal_path);
 
-    # Determine if it's NBD-managed by checking the path type returned by filesystem_path.
-    # filesystem_path handles its own logic for when to check mfsbdev list (e.g. for 'raw' images).
-    my $resolved_path = $class->filesystem_path($scfg, $volname, undef); # $snapname is undef
-
-    log_debug "[free_image] Vol: $volname. Resolved path via filesystem_path: '" . (defined $resolved_path ? $resolved_path : "undef") . "'";
-
-    if (defined($resolved_path) && $resolved_path =~ m|^/dev/nbd\d+|) {
-        # IS NBD-managed (filesystem_path returned /dev/nbdX)
-        log_debug "[free_image] Path '$resolved_path' indicates NBD. Proceeding with mfsbdev unmap for $mfs_internal_path.";
-
-        if (-e $image_file_path) { # Should generally exist if it was mapped
-            my $cmd_unmap = mfsbdev_command($scfg, 'unmap', '-f', $mfs_internal_path);
-            run_command($cmd_unmap, errmsg => "mfsbdev unmap -f $mfs_internal_path failed");
-
-            log_debug "[free_image] Unmap for $volname ($mfs_internal_path) presumably successful. Unlinking image file.";
-            unlink $image_file_path or log_debug "[free_image] Failed to unlink $image_file_path post-unmap: $!" if -e $image_file_path;
-        } else {
-            log_debug "[free_image] Vol: $volname resolved to NBD '$resolved_path', but image $image_file_path MISSING. Attempting unmap for $mfs_internal_path.";
-            my $cmd_unmap_missing = mfsbdev_command($scfg, 'unmap', '-f', $mfs_internal_path);
-            eval { run_command($cmd_unmap_missing, errmsg => "mfsbdev unmap -f $mfs_internal_path attempted (image file was missing)"); };
-            if ($@) { log_debug "[free_image] Unmap attempt for missing image $mfs_internal_path resulted in error (possibly expected): $@"; }
-        }
-    } else {
-        # NOT NBD-managed (filesystem_path returned a direct file path, or was undef/empty).
-        # This covers small/EFI disks (handled by SUPER::alloc_image) and non-raw images.
-        # Delegate to SUPER::free_image to handle these plain files correctly.
-        log_debug "[free_image] Vol: $volname. Resolved path ('" . (defined $resolved_path ? $resolved_path : "undef") . "') is NOT NBD. Using SUPER::free_image for plain file deletion.";
-        return $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param);
+    if (-e $image_file_path) {
+        unlink($image_file_path) or die "cannot delete '$image_file_path' after unmap: $!\n";
     }
 
     # Remove empty VM image directory to prevent future allocation issues
@@ -763,53 +764,12 @@ sub deactivate_volume {
 
     return $class->SUPER::deactivate_volume($storeid, $scfg, $volname, $snapname, $cache) if !$scfg->{mfsbdev};
 
-    my ($vtype, $name, $vmid) = $class->parse_volname($volname);
-    return $class->SUPER::deactivate_volume($storeid, $scfg, $volname, $snapname, $cache) if $vtype ne 'images';
+    my ($vtype, $name, $vmid, undef, undef, undef, $format) = $class->parse_volname($volname);
+    return $class->SUPER::deactivate_volume($storeid, $scfg, $volname, $snapname, $cache)
+        if $vtype ne 'images';
 
-    # Skip deactivation for state files - they're not NBD-mapped
-    if ($name =~ /^vm-\d+-state-/) {
-        log_debug "Skipping deactivation for state file $volname";
-        return 1;
-    }
-
-    my $path = "/images/$vmid/$name";
-
-    # Check if the device is actually mapped before trying to unmap
-    if (moosefs_bdev_is_active($scfg)) {
-        my $list_cmd = mfsbdev_command($scfg, 'list');
-        my $list_output = '';
-        eval {
-            run_command($list_cmd, outfunc => sub { $list_output .= shift; }, errmsg => 'mfsbdev list failed');
-        };
-
-        # Check if this specific volume is mapped
-        my $is_mapped = 0;
-        for my $line (split /\r?\n/, $list_output) {
-            if ($line =~ /\bfile:\s*\Q$path\E\b/) {
-                $is_mapped = 1;
-                last;
-            }
-        }
-
-        if (!$is_mapped) {
-            log_debug "Volume $volname is not currently mapped, skipping deactivation";
-            return 1;
-        }
-    } else {
-        log_debug "mfsbdev daemon is not active, skipping deactivation for $volname";
-        return 1;
-    }
-
-    log_debug "Deactivating volume $volname";
-
-    my $cmd = mfsbdev_command($scfg, 'unmap', '-f', $path);
-
-    eval { run_command($cmd, errmsg => "can't unmap MooseFS device '$path'"); };
-    if ($@) {
-        log_debug "Unmap failed for $volname: $@";
-        # Don't die on unmap failure during deactivation - device might already be unmapped
-        # This prevents cascade failures during cleanup
-        return 1;
+    if (!defined($snapname) && $format eq 'raw' && $name !~ /^vm-\d+-(?:state-|tpmstate)/) {
+        moosefs_bdev_unmap_verified($scfg, "/images/$vmid/$name");
     }
 
     return 1;
