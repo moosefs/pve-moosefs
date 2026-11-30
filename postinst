@@ -6,6 +6,16 @@ PATCH_FILE="/usr/share/libpve-storage-custom-moosefs-perl/pve-moosefs.patch"
 
 CAPACITY_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-moosefs-capacity.patch"
 
+CONTAINER_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-container-patch"
+
+# Fix issue #50 in pve-container. dpkg runs this again with "triggered" when
+# an upgrade replaces LXC.pm. A mismatch only warns, so it can't break apt.
+case "$1" in
+    configure|triggered|abort-upgrade|abort-remove|abort-deconfigure)
+        "$CONTAINER_PATCH" apply || true
+        ;;
+esac
+
 case "$1" in
     configure)
         if [ -f "$TARGET_FILE" ] && ! grep -q "moosefs:" "$TARGET_FILE"; then

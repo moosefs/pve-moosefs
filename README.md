@@ -60,6 +60,24 @@ This plugin enables native support for MooseFS as a storage backend in Proxmox V
    dpkg -i *.deb
    ```
 
+### Container move fix (issue #50)
+
+Without this fix, if a destination volume can't be deactivated during
+`pct move-volume --delete 1`, `pve-container` can delete the source and still
+report success. The plugin package patches `/usr/share/perl5/PVE/API2/LXC.pm`
+so the move fails and keeps the source. It reapplies the fix when a
+`pve-container` upgrade replaces the file, and reverts it when the plugin is
+removed. `dpkg -V pve-container` lists the file as modified.
+
+Only an exact match is patched. If Proxmox changes the code, the file is left
+alone, the upgrade still finishes, and a warning goes to the terminal and the
+system log (`journalctl -t pve-moosefs`). Avoid `pct move-volume --delete` on
+that node until the plugin is updated. To check a new version of the file:
+
+```bash
+tests/pve-container-patch.sh /path/to/unmodified/LXC.pm
+```
+
 ### Building the packaged NBD bridge
 
 `make deb` builds the plugin and `pve-moosefs-mfsbdev` companion package.

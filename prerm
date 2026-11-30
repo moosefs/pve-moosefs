@@ -9,8 +9,14 @@ CAPACITY_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-moosefs-capaci
 # as it could lead to unintended consequences if the patched file
 # has been modified further. Instead, we'll just notify the user.
 
+CONTAINER_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-container-patch"
+
 case "$1" in
     remove|upgrade|deconfigure)
+        # The new version's postinst applies its own copy after an upgrade.
+        if [ -x "$CONTAINER_PATCH" ]; then
+            "$CONTAINER_PATCH" revert || true
+        fi
         if [ -f "$TARGET_FILE" ] && grep -q 'const moosefsCapacityEndpoints = new Map();' "$TARGET_FILE"; then
             if patch --dry-run --batch --reverse "$TARGET_FILE" < "$CAPACITY_PATCH"; then
                 patch --batch --reverse "$TARGET_FILE" < "$CAPACITY_PATCH"

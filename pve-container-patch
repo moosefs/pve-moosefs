@@ -1,0 +1,66 @@
+#!/bin/sh
+# Apply or revert the fix for issue #50 in pve-container's PVE/API2/LXC.pm.
+# Without it, "pct move-volume --delete" can delete the source volume and
+# report success even though deactivating the destination failed.
+#
+# Usage: pve-container-patch apply|revert [LXC.pm]
+set -eu
+
+action=${1:-}
+target=${2:-/usr/share/perl5/PVE/API2/LXC.pm}
+patch_file=$(dirname "$0")/pve-container-move.patch
+
+warn() {
+    echo "Warning: $1" >&2
+    if command -v logger >/dev/null 2>&1; then
+        logger -t pve-moosefs -p user.warning -- "$1" || true
+    fi
+}
+
+case "$action" in
+    apply) undo=--reverse; do= ;;
+    revert) undo=; do=--reverse ;;
+    *) echo "usage: $0 apply|revert [LXC.pm]" >&2; exit 2 ;;
+esac
+
+[ -f "$target" ] || exit 0
+
+# Only accept an exact match. Options are deliberately unquoted.
+fits() {
+    patch --dry-run --force --silent --fuzz=0 --reject-file=- $1 "$target" "$patch_file" >/dev/null 2>&1
+}
+
+# Already in the requested state if the opposite change would fit.
+if fits "$undo"; then
+    exit 0
+fi
+
+if ! fits "$do"; then
+    if [ "$action" = apply ]; then
+        warn "$target doesn't match the MooseFS fix for issue #50, so it was left unchanged. Avoid 'pct move-volume --delete' on this node until the plugin is updated: a failed move can delete the source volume."
+    else
+        warn "could not remove the MooseFS fix for issue #50 from $target. Reinstall pve-container to restore it."
+    fi
+    exit 1
+fi
+
+tmp=$(mktemp "$(dirname "$target")/.LXC.pm.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+cp -p "$target" "$tmp"
+patch --force --silent --fuzz=0 --no-backup-if-mismatch --reject-file=- $do "$tmp" "$patch_file" >/dev/null
+
+# Reject a change that breaks valid code. If the original doesn't compile
+# either, the problem is elsewhere, such as a half-finished upgrade.
+if perl -T -c "$target" >/dev/null 2>&1 && ! perl -T -c "$tmp" >/dev/null 2>&1; then
+    warn "the MooseFS fix for issue #50 would break $target, so the file was left unchanged ($action)."
+    exit 1
+fi
+
+mv -f "$tmp" "$target"
+echo "MooseFS fix for issue #50: $action done for $target"
+
+# Let pve-manager reload the daemons that have the old code loaded.
+if [ -n "${DPKG_MAINTSCRIPT_PACKAGE:-}" ]; then
+    dpkg-trigger --no-await pve-api-updates || true
+fi
