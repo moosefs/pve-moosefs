@@ -792,6 +792,24 @@ sub verify_nbd_geometry {
     die "$prefix: backing file is $file_size bytes, kernel device is $device_size bytes; $recovery\n";
 }
 
+# If a file grew outside Proxmox, grow its mapping to match. This is safe while
+# the disk is in use. Never shrink it here. verify_nbd_geometry() checks the result.
+sub moosefs_bdev_grow_mapping {
+    my ($scfg, $mfs_path, $device) = @_;
+
+    my ($name) = $device =~ m{\A/dev/(nbd[0-9]+)\z} or return;
+    my $file_size = -s "$scfg->{path}$mfs_path";
+    my $sectors = eval { PVE::Tools::file_read_firstline("/sys/class/block/$name/size") };
+    return if !$file_size || !$sectors || $file_size <= $sectors * 512;
+
+    warn "growing NBD mapping $device for '$mfs_path' to $file_size bytes to match its file\n";
+    eval {
+        run_command(mfsbdev_command($scfg, 'resize', '-f', $mfs_path, '-s', $file_size),
+            outfunc => sub {}, errmsg => "cannot grow NBD mapping $device");
+    };
+    warn $@ if $@;
+}
+
 sub map_volume {
     my ($class, $storeid, $scfg, $volname, $snapname) = @_;
 
@@ -826,6 +844,7 @@ sub map_volume {
 
     # Wait briefly for another operation that may be establishing the mapping.
     if (my $nbd = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 1)) {
+        moosefs_bdev_grow_mapping($scfg, $mfs_path, $nbd);
         verify_nbd_geometry($full_path, $nbd);
         return $nbd;
     }
@@ -1128,6 +1147,7 @@ sub filesystem_path {
     }
 
     if (my $nbd = moosefs_bdev_lookup_mapping($scfg, $path, 0)) {
+        moosefs_bdev_grow_mapping($scfg, $path, $nbd);
         verify_nbd_geometry("$scfg->{path}$path", $nbd);
         log_debug "[fs-path] Found mapped device: $nbd";
         return wantarray ? ($nbd, $vmid, $vtype) : $nbd;
