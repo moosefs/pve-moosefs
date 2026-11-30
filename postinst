@@ -4,6 +4,8 @@ set -e
 TARGET_FILE="/usr/share/pve-manager/js/pvemanagerlib.js"
 PATCH_FILE="/usr/share/libpve-storage-custom-moosefs-perl/pve-moosefs.patch"
 
+CAPACITY_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-moosefs-capacity.patch"
+
 case "$1" in
     configure)
         if [ -f "$TARGET_FILE" ] && ! grep -q "moosefs:" "$TARGET_FILE"; then
@@ -33,6 +35,16 @@ case "$1" in
             echo "MooseFS support already present in $TARGET_FILE, skipping patch"
         else
             echo "Warning: Target file $TARGET_FILE not found, cannot apply patch"
+        fi
+        if [ -f "$TARGET_FILE" ] && ! grep -q 'const moosefsCapacityEndpoints = new Map();' "$TARGET_FILE"; then
+            if patch --dry-run --batch --forward "$TARGET_FILE" < "$CAPACITY_PATCH"; then
+                patch --batch --forward "$TARGET_FILE" < "$CAPACITY_PATCH"
+                if systemctl is-active pveproxy >/dev/null 2>&1; then
+                    systemctl reload pveproxy
+                fi
+            else
+                echo "Warning: MooseFS dashboard capacity patch does not match the installed UI." >&2
+            fi
         fi
         ;;
 esac

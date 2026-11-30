@@ -30,7 +30,7 @@ install:
 	install -D -m 0644 pve-moosefs-nbd.conf ${DESTDIR}${PREFIX}/lib/modprobe.d/pve-moosefs-nbd.conf
 	# Install the patch file
 	install -d ${DESTDIR}${DATADIR}
-	install -m 0644 pve-moosefs.patch ${DESTDIR}${DATADIR}/
+	install -m 0644 pve-moosefs.patch pve-moosefs-capacity.patch ${DESTDIR}${DATADIR}/
 
 .PHONY: deb ${DEB}
 deb ${DEB}:

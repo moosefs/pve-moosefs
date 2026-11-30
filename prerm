@@ -3,6 +3,7 @@ set -e
 
 TARGET_FILE="/usr/share/pve-manager/js/pvemanagerlib.js"
 BACKUP_FILE="$TARGET_FILE.dpkg-backup"
+CAPACITY_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-moosefs-capacity.patch"
 
 # This script doesn't attempt to reverse the patch automatically
 # as it could lead to unintended consequences if the patched file
@@ -10,6 +11,11 @@ BACKUP_FILE="$TARGET_FILE.dpkg-backup"
 
 case "$1" in
     remove|upgrade|deconfigure)
+        if [ -f "$TARGET_FILE" ] && grep -q 'const moosefsCapacityEndpoints = new Map();' "$TARGET_FILE"; then
+            if patch --dry-run --batch --reverse "$TARGET_FILE" < "$CAPACITY_PATCH"; then
+                patch --batch --reverse "$TARGET_FILE" < "$CAPACITY_PATCH"
+            fi
+        fi
         if [ -f "$BACKUP_FILE" ]; then
             echo "Restoring original pvemanagerlib.js from backup"
             cp -a "$BACKUP_FILE" "$TARGET_FILE"

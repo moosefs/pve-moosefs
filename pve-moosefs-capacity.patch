@@ -1,0 +1,47 @@
+--- pvemanagerlib.js
++++ pvemanagerlib.patched.js
+@@ -34201,6 +34201,20 @@
+         var storagestat = me.down('#storage');
+         var sp = Ext.state.Manager.getProvider();
+ 
++        const moosefsCapacityEndpoints = new Map();
++        Proxmox.Utils.API2Request({
++            url: '/storage',
++            params: { type: 'moosefs' },
++            method: 'GET',
++            success: ({ result }) => {
++                for (const storage of result.data) {
++                    const master = (storage.mfsmaster || 'mfsmaster').toLowerCase();
++                    const port = Number(storage.mfsport || 9421);
++                    moosefsCapacityEndpoints.set(storage.storage, JSON.stringify([master, port]));
++                }
++            },
++        });
++
+         me.mon(PVE.data.ResourceStore, 'load', function (curstore, results) {
+             me.suspendLayout = true;
+ 
+@@ -34211,6 +34225,7 @@
+ 
+             let used = 0,
+                 total = 0;
++            const countedMoosefsEndpoints = new Set();
+             let countedStorage = {},
+                 usableStorages = {};
+             let storages = sp.get('dash-storages') || '';
+@@ -34268,6 +34283,15 @@
+                             break;
+                         }
+ 
++                        const endpoint = moosefsCapacityEndpoints.get(data.storage);
++                        if (endpoint !== undefined) {
++                            if (!Number.isFinite(data.maxdisk) || data.maxdisk <= 0 ||
++                                countedMoosefsEndpoints.has(endpoint)) {
++                                break;
++                            }
++                            countedMoosefsEndpoints.add(endpoint);
++                        }
++
+                         used += data.disk;
+                         total += data.maxdisk;
+                         countedStorage[sid] = true;
