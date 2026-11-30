@@ -1173,22 +1173,18 @@ sub volume_snapshot {
 
     die "snapshots not supported for this storage type" if $storageType ne 'images';
 
-    # Wrap the snapshot operation with NBD unmapping to prevent daemon crashes
-    return $class->with_nbd_unmapped($scfg, $volname, sub {
-        my $mountpoint = $scfg->{path};
+    ($vmid) = $vmid =~ /\A([0-9]+)\z/ or die "invalid snapshot volume owner\n";
+    ($name) = $name =~ /\A([-\w.]+)\z/ or die "invalid snapshot volume name\n";
+    ($snap) = $snap =~ /\A([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\z/
+        or die "invalid snapshot name\n";
 
-        my $snapdir = "$mountpoint/images/$vmid/snaps/$snap";
+    my $source = "$scfg->{path}/images/$vmid";
+    my $snapdir = "$source/snaps/$snap";
+    File::Path::make_path($snapdir);
+    run_command(['/usr/bin/mfsmakesnapshot', "$source/$name", "$snapdir/$name"],
+        errmsg => 'An error occurred while making the snapshot');
 
-        File::Path::make_path($snapdir);
-
-        log_debug "running '/usr/bin/mfsmakesnapshot $mountpoint/images/$vmid/$name $snapdir/$name'\n";
-
-        my $cmd = ['/usr/bin/mfsmakesnapshot', "$mountpoint/images/$vmid/$name", "$snapdir/$name"];
-
-        run_command($cmd, errmsg => 'An error occurred while making the snapshot');
-
-        return undef;
-    });
+    return undef;
 }
 
 sub volume_snapshot_delete {
