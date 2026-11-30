@@ -27,6 +27,7 @@ dinstall: deb
 install:
 	install -d ${DESTDIR}${PERLDIR}/PVE/Storage/Custom
 	for i in ${SOURCES}; do install -D -m 0644 $$i ${DESTDIR}${PERLDIR}/PVE/Storage/Custom/$$i; done
+	install -D -m 0644 pve-moosefs-nbd.conf ${DESTDIR}${PREFIX}/lib/modprobe.d/pve-moosefs-nbd.conf
 	# Install the patch file
 	install -d ${DESTDIR}${DATADIR}
 	install -m 0644 pve-moosefs.patch ${DESTDIR}${DATADIR}/

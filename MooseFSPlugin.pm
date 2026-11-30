@@ -558,6 +558,11 @@ sub is_nbd_lock_conflict {
     return $message =~ /MFS file [^\r\n]+ is locked \(likely mapped elsewhere\)/;
 }
 
+sub is_nbd_slot_exhaustion {
+    my ($message) = @_;
+    return $message =~ /can't find free NBD device/;
+}
+
 sub map_volume {
     my ($class, $storeid, $scfg, $volname, $snapname) = @_;
 
@@ -674,7 +679,8 @@ sub map_volume {
             my $error = $@;
             log_debug "Map attempt $attempt failed: $error";
 
-            if (is_nbd_lock_conflict("$map_error\n$map_output\n$error")) {
+            my $diagnostics = "$map_error\n$map_output\n$error";
+            if (is_nbd_lock_conflict($diagnostics)) {
                 die "Cannot map '$storeid:$volname': MFS file $mfs_path is locked "
                     . "(likely mapped elsewhere). Check the current mapping owner before retrying.\n";
             }
@@ -687,8 +693,9 @@ sub map_volume {
                 next; # Try again
             }
 
-            if ($error =~ /can't find free NBD device/) {
-                log_debug "No free NBD devices available. Consider increasing max_part parameter for nbd module";
+            if (is_nbd_slot_exhaustion($diagnostics)) {
+                die "Cannot map '$storeid:$volname': can't find free NBD device. "
+                    . "Free an NBD slot or increase the nbd module's nbds_max setting.\n";
             }
 
             # If we've exhausted retries or hit a different error, fall back
@@ -873,7 +880,7 @@ sub path {
 
     my $nbd = eval { $class->map_volume($storeid, $scfg, $volname, $snapname) };
     if ($@) {
-        die $@ if is_nbd_lock_conflict($@);
+        die $@ if is_nbd_lock_conflict($@) || is_nbd_slot_exhaustion($@);
         log_debug "[path] map_volume error for $volname: $@";
         return $class->filesystem_path($scfg, $volname, $snapname);
     }
