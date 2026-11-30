@@ -1154,6 +1154,12 @@ sub volume_snapshot {
     return undef;
 }
 
+# Have PVE freeze a container's filesystems while it takes a snapshot. Backups
+# mount the snapshot without replaying the journal, so syncing is not enough.
+sub volume_snapshot_needs_fsfreeze {
+    return 1;
+}
+
 sub volume_snapshot_delete {
     my ($class, $scfg, $storeid, $volname, $snap, $running) = @_;
 
@@ -1168,11 +1174,14 @@ sub volume_snapshot_delete {
     ($snap) = $snap =~ /\A([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\z/
         or die "invalid snapshot name\n";
 
-    my $snapdir = "$scfg->{path}/images/$vmid/snaps/$snap";
-    run_command(['/usr/bin/mfsrmsnapshot', "$snapdir/$name"],
-        errmsg => 'An error occurred while deleting the snapshot');
+    my ($mountpoint) = $scfg->{path} =~ m{\A(/.+)\z} or die "invalid MooseFS storage path\n";
+    my $snapdir = "$mountpoint/images/$vmid/snaps/$snap";
+    # Don't use mfsrmsnapshot: it refuses a snapshot that was written to, and
+    # mounting one for a backup can do that. A missing file lets PVE retry.
+    unlink("$snapdir/$name") or $!{ENOENT}
+        or die "cannot delete MooseFS snapshot '$snapdir/$name': $!\n";
     rmdir($snapdir);
-    rmdir("$scfg->{path}/images/$vmid/snaps");
+    rmdir("$mountpoint/images/$vmid/snaps");
     return undef;
 }
 

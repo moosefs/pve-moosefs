@@ -3,6 +3,7 @@
 use strict;
 use warnings;
 
+use File::Path ();
 use File::Temp qw(tempdir);
 use Test::More;
 
@@ -51,6 +52,24 @@ SKIP: {
     is($alloc->('vm-100-disk-2.raw'), '100/vm-100-disk-2.raw', 'a .raw name is kept');
     is($alloc->('vm-100-disk-3.qcow2'), undef, 'a name for another format is refused');
     is($alloc->('vm-100-disk-1'), undef, 'an adapted name cannot replace an existing disk');
+}
+
+# Backups of running containers need a frozen filesystem.
+ok($class->volume_snapshot_needs_fsfreeze(), 'container filesystems are frozen for snapshots');
+
+# Deleting a snapshot must work after something wrote to it, and when retried.
+{
+    my $snapdir = "$scfg->{path}/images/100/snaps/test";
+    File::Path::make_path($snapdir);
+    open(my $fh, '>', "$snapdir/vm-100-disk-9.raw") or die $!;
+    print $fh 'written';
+    close($fh);
+    my $delete = sub {
+        return eval { $class->volume_snapshot_delete($scfg, 'test', '100/vm-100-disk-9.raw', 'test'); 1 };
+    };
+    ok($delete->(), 'a snapshot that was written to can be deleted') or diag($@);
+    ok(!-e $snapdir, 'its directory is removed');
+    ok($delete->(), 'deleting it again is not an error') or diag($@);
 }
 
 # New storage is shared unless the user says otherwise.
