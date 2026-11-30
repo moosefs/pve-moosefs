@@ -655,6 +655,32 @@ sub moosefs_bdev_release_unused {
     }
 }
 
+# A disk can be deleted on another node while it is still mapped here. The
+# mapping keeps the file open, so MooseFS can't free its space. Remove it, but
+# only if the file is really missing and nothing is using the device.
+sub moosefs_bdev_remove_deleted {
+    my ($scfg) = @_;
+
+    # If this can't be read, the mount may be broken and files only look missing.
+    opendir(my $images, "$scfg->{path}/images") or return;
+    closedir($images);
+
+    my $mappings = {};
+    run_command(mfsbdev_command($scfg, 'list'), timeout => 5, outfunc => sub {
+        my ($line) = @_;
+        $mappings->{$1} = $2
+            if $line =~ m{^file:\s+(/images/[0-9]+/[-\w.]+)\s+;\s+device:\s+(/dev/nbd[0-9]+)\s+;};
+    }, errmsg => 'cannot list NBD mappings');
+
+    for my $mfs_path (sort keys %$mappings) {
+        next if lstat("$scfg->{path}$mfs_path") || !$!{ENOENT};
+        next if defined(nbd_device_user($mappings->{$mfs_path}));
+        warn "removing NBD mapping $mappings->{$mfs_path} for deleted disk '$mfs_path'\n";
+        eval { moosefs_bdev_unmap_verified($scfg, $mfs_path) };
+        warn $@ if $@;
+    }
+}
+
 # Raw snapshots are separate MooseFS files, stored by snapshot and disk name.
 sub remove_disk_snapshots {
     my ($image_dir, $name) = @_;
@@ -1443,6 +1469,11 @@ sub activate_storage {
     }
 
     $class->SUPER::activate_storage($storeid, $scfg, $cache);
+
+    if ($scfg->{mfsbdev}) {
+        eval { moosefs_bdev_remove_deleted($scfg) };
+        warn "cannot clean up NBD mappings on '$storeid': $@" if $@;
+    }
 }
 
 sub on_delete_hook {

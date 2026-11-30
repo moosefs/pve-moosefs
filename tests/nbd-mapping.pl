@@ -93,6 +93,25 @@ my $finished = eval {
 
     PVE::Storage::deactivate_volumes($cfg, [$volid]);
     ok(!$mapped->(), 'deactivation removes the mapping');
+
+    # Storage checks remove mappings of deleted disks, but only unused ones.
+    $activate->() or die $@;
+    my $check_storage = sub { $class->activate_storage($storeid, $scfg, {}) };
+    $check_storage->();
+    ok($mapped->(), 'a storage check keeps the mapping of an existing disk');
+    sysopen($busy, $mapped->(), O_RDONLY) or die $!;
+    unlink($file) or die $!;
+    $check_storage->();
+    ok($mapped->(), 'deleted disk: the mapping is kept while it is in use');
+    close($busy);
+    {
+        local $scfg->{path} = "$dir/missing";
+        $class->can('moosefs_bdev_remove_deleted')->($scfg);
+    }
+    ok($mapped->(), 'deleted disk: nothing is removed if the storage cannot be read');
+    # PVE's regular checks may remove it first.
+    $check_storage->();
+    ok(!$mapped->(), 'deleted disk: the unused mapping is removed');
     1;
 };
 my $error = $@;
