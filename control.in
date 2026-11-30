@@ -3,7 +3,7 @@ Version: @@VERSION@@-@@PKGRELEASE@@
 Section: perl
 Priority: optional
 Architecture: @@ARCH@@
-Depends: pve-moosefs-mfsbdev (= @@VERSION@@-@@PKGRELEASE@@), libpve-storage-perl (>= 4.0-58), moosefs-client | moosefs-pro-client, patch
+Depends: pve-moosefs-mfsbdev (= @@VERSION@@-@@PKGRELEASE@@), pve-manager (>= 9.3.1), libpve-storage-perl (>= 9.1.26), moosefs-client | moosefs-pro-client, patch
 Maintainer: Benjamin Arntzen <zorlin@gmail.com>
 Description: Proxmox VE plugin for MooseFS.
  This package contains a storage plugin to use MooseFS with Proxmox VE.

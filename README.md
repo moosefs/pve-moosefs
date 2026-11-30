@@ -33,16 +33,16 @@ This plugin enables native support for MooseFS as a storage backend in Proxmox V
 
 ### Prerequisites
 
-* **Proxmox VE 9.0 or newer**
+* **Proxmox VE 9.3.1 or newer** on every node that has the plugin
 
 ### Option 1: Easy Install
 
-1. Upgrade to Proxmox 9.0
+1. Upgrade to Proxmox VE 9.3.1 or newer
 2. Download and install both `.deb` packages together from the [Releases](../../releases) page.
 
 ### Option 2: Manual Build
 
-1. Upgrade to Proxmox 9.0
+1. Upgrade to Proxmox VE 9.3.1 or newer
 2. Clone this repository:
 
    ```bash
