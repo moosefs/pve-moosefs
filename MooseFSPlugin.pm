@@ -13,6 +13,7 @@ use File::Path;
 use File::Basename;
 use POSIX qw(strftime);
 use Socket qw(SOL_SOCKET SO_PEERCRED);
+use Time::HiRes ();
 
 use PVE::Storage::Plugin;
 use PVE::Tools qw(run_command);
@@ -639,7 +640,14 @@ sub verify_nbd_geometry {
     die "$prefix: invalid NBD device\n" if !defined($device);
 
     my $file_size = -s $backing_path;
-    my $sectors = eval { PVE::Tools::file_read_firstline("/sys/class/block/$device/size") };
+    # mfsbdev can report a successful map a few milliseconds before the kernel
+    # sets the device size, so give a zero size time to settle.
+    my $sectors;
+    for my $attempt (0 .. 100) {
+        Time::HiRes::usleep(20_000) if $attempt;
+        $sectors = eval { PVE::Tools::file_read_firstline("/sys/class/block/$device/size") };
+        last if !defined($sectors) || $sectors ne '0';
+    }
     die "$prefix: cannot read the backing file or kernel device size\n"
         if !defined($file_size) || !defined($sectors) || $sectors !~ /^[0-9]+$/ || !$sectors;
 
