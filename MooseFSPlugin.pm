@@ -948,12 +948,12 @@ sub activate_volume {
     log_debug "[activate-volume] Activating volume $volname";
     die "Expected hashref for \$scfg in activate_volume, got: $scfg" unless ref($scfg) eq 'HASH';
 
+    # Snapshots are never mapped, so only check that the file exists.
     return $class->SUPER::activate_volume($storeid, $scfg, $volname, $snapname, $cache, $hints)
-        if !$scfg->{mfsbdev};
+        if !$scfg->{mfsbdev} || defined($snapname);
 
     my ($vtype, $name, $vmid, undef, undef, undef, $format) = $class->parse_volname($volname);
-    if ($vtype eq 'images' && $format eq 'raw' && !defined($snapname)
-        && $name !~ /^vm-\d+-(?:state-|tpmstate)/) {
+    if ($vtype eq 'images' && $format eq 'raw' && $name !~ /^vm-\d+-(?:state-|tpmstate)/) {
         moosefs_bdev_release_unused($scfg, "/images/$vmid/$name");
     }
     $class->map_volume($storeid, $scfg, $volname, $snapname, $hints) if $scfg->{mfsbdev};

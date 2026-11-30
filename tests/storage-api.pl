@@ -72,6 +72,20 @@ ok($class->volume_snapshot_needs_fsfreeze(), 'container filesystems are frozen f
     ok($delete->(), 'deleting it again is not an error') or diag($@);
 }
 
+# Activating a snapshot must fail if it doesn't exist.
+{
+    my $activate = sub {
+        return eval { $class->activate_volume('test', $scfg, '100/vm-100-disk-7.raw', 'snap1'); 1 };
+    };
+    ok(!$activate->(), 'a missing snapshot cannot be activated');
+    like($@, qr/does not exist/, 'and the error says so');
+    my $snapdir = "$scfg->{path}/images/100/snaps/snap1";
+    File::Path::make_path($snapdir);
+    open(my $fh, '>', "$snapdir/vm-100-disk-7.raw") or die $!;
+    close($fh);
+    ok($activate->(), 'an existing snapshot can be activated') or diag($@);
+}
+
 # If the master can't be reached, say which one and what to check.
 {
     no warnings qw(redefine prototype);
