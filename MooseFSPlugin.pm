@@ -266,8 +266,14 @@ sub moosefs_unmount {
     }
 }
 
+# Newest storage API this plugin has been checked against. Before raising it,
+# read ApiChangeLog in pve-storage.
+use constant TESTED_API => 17;
+
+# Proxmox refuses a plugin that reports a newer API than its own.
 sub api {
-    return 13;
+    my $current = PVE::Storage->can('APIVER')->();
+    return $current < TESTED_API ? $current : TESTED_API;
 }
 
 sub type {
@@ -492,6 +498,10 @@ sub alloc_image {
 
     die "mfsbdev only supports raw format" if $fmt ne 'raw';
     $name = $class->find_free_diskname($storeid, $scfg, $vmid, $fmt, 1) if !$name;
+
+    # Since API 16: refuse a name for another format and add a missing
+    # extension. Proxmox doesn't list volumes without one.
+    $name = $class->volname_for_format($name, $fmt, 0) if $class->can('volname_for_format');
 
     ($vmid) = $vmid =~ /\A([0-9]+)\z/ or die "invalid MooseFS volume owner\n";
     ($name) = $name =~ /\A([-\w.]+)\z/ or die "invalid MooseFS volume name\n";
