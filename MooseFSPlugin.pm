@@ -1002,84 +1002,60 @@ sub get_mfsbdev_size {
 }
 
 sub volume_resize {
-    my ($class, $scfg, $storeid, $volname, $size, $running) = @_;
+    my ($class, $scfg, $storeid, $volname, $size, $running, $snapname) = @_;
 
     unless (defined $volname && !ref($volname)) {
         Carp::confess("[${\__PACKAGE__}::$0] called with invalid volname: " . (defined $volname ? ref($volname) : 'undef'));
     }
 
-    log_debug "[volume_resize] Resizing $volname to $size bytes";
-
-    # Defensive - make sure $scfg is a hashref, not a storeid
     $scfg = PVE::Storage::config()->{ids}->{$storeid} unless ref($scfg) eq 'HASH';
 
-    return $class->SUPER::volume_resize(@_) if !$scfg->{mfsbdev};
-
-    my ($vtype, $name, $vmid) = $class->parse_volname($volname);
-    return $class->SUPER::volume_resize(@_) if $vtype ne 'images';
+    my ($vtype, $name, $vmid, undef, undef, undef, $format) = $class->parse_volname($volname);
+    return $class->SUPER::volume_resize($scfg, $storeid, $volname, $size, $running, $snapname)
+        if !$scfg->{mfsbdev} || $vtype ne 'images' || $format ne 'raw';
+    die "resizing a MooseFS snapshot is not supported\n" if defined($snapname);
 
     my $mfs_path = "/images/$vmid/$name";
     my $full_path = "$scfg->{path}$mfs_path";
+    my $old_size = -s $full_path;
+    die "volume '$storeid:$volname' does not exist at $full_path\n" if !defined($old_size);
+    die "cannot shrink MooseFS volume '$storeid:$volname'\n" if $size < $old_size;
 
-    # Check if image exists
-    if (!-e $full_path) {
-        die "volume '$volname' does not exist at $full_path\n";
-    }
-
-    log_debug "[volume_resize] Resizing mfsbdev volume: $mfs_path";
-
-    # PVE passes $size in bytes to volume_resize (not KiB).
-    my $size_bytes = $size;
-
-    # Step 1: Check if volume is currently mapped and unmap it
-    my $was_mapped = 0;
+    my ($device, $device_size);
     if (moosefs_bdev_is_active($scfg)) {
-        my $list_cmd = mfsbdev_command($scfg, 'list');
-        my $list_output = '';
-        eval {
-            run_command($list_cmd, outfunc => sub { $list_output .= shift; }, errmsg => 'mfsbdev list failed');
-        };
-
-        # Check if this specific volume is mapped
-        for my $line (split /\r?\n/, $list_output) {
-            if ($line =~ /\bfile:\s*\Q$mfs_path\E\b/) {
-                $was_mapped = 1;
-                log_debug "[volume_resize] Volume is currently mapped, unmapping for resize";
-
-                # Unmap before resize
-                my $unmap_cmd = mfsbdev_command($scfg, 'unmap', '-f', $mfs_path);
-                run_command($unmap_cmd, errmsg => "Failed to unmap volume before resize");
-                last;
+        run_command(mfsbdev_command($scfg, 'list'), outfunc => sub {
+            my ($line) = @_;
+            if ($line =~ m{^file:\s+\Q$mfs_path\E\s+;\s+device:\s+/dev/(nbd\d+)\s+;}) {
+                $device = $1;
             }
-        }
+        }, errmsg => "cannot check NBD mapping for '$storeid:$volname'");
+    }
+    if (defined($device)) {
+        my $sysfs = "/sys/class/block/$device";
+        my $logical_size = PVE::Tools::file_read_firstline("$sysfs/queue/logical_block_size");
+        my $sectors = PVE::Tools::file_read_firstline("$sysfs/size");
+        die "cannot read geometry of /dev/$device for '$storeid:$volname'\n"
+            if !$logical_size || !$sectors;
+        $device_size = $sectors * 512;
+        die "cannot shrink mapped device /dev/$device for '$storeid:$volname'\n"
+            if $size < $device_size;
+        die "size for '$storeid:$volname' must be a multiple of $logical_size bytes\n"
+            if $size % $logical_size;
     }
 
-    # Step 2: Resize the actual file
-    log_debug "[volume_resize] Resizing file $full_path to $size_bytes bytes";
-    eval {
-        run_command(['truncate', '-s', $size_bytes, $full_path],
-            errmsg => "Failed to resize image file");
-    };
-    if ($@) {
-        # If resize failed and volume was mapped, try to remap it
-        if ($was_mapped) {
-            log_debug "[volume_resize] Resize failed, attempting to remap volume";
-            eval {
-                my $remap_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', (-s $full_path));
-                run_command($remap_cmd);
-            };
-        }
-        die "Failed to resize file: $@";
+    if ($size > $old_size) {
+        run_command(['truncate', '-s', $size, $full_path],
+            errmsg => "cannot grow backing file for '$storeid:$volname'");
     }
-
-    # Step 3: Remap with new size if it was mapped before
-    if ($was_mapped) {
-        log_debug "[volume_resize] Remapping volume with new size";
-        my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $size_bytes);
-        run_command($map_cmd, errmsg => 'mfsbdev map failed after resize');
+    if (defined($device) && $device_size != $size) {
+        my $resize_error = "backing file for '$storeid:$volname' is $size bytes, but "
+            . "the NBD resize failed; retry the grow to update /dev/$device";
+        run_command(mfsbdev_command($scfg, 'resize', '-f', $mfs_path, '-s', $size),
+            errmsg => $resize_error);
+        # Some mfsbdev versions return success even if the kernel rejects the resize.
+        my $sectors = PVE::Tools::file_read_firstline("/sys/class/block/$device/size");
+        die "$resize_error\n" if !$sectors || $sectors * 512 != $size;
     }
-
-    log_debug "[volume_resize] Successfully resized $volname to $size_bytes bytes";
 
     return undef;
 }
