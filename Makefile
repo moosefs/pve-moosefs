@@ -52,7 +52,7 @@ ${DEB}:
 	install -m 0644 triggers debian/DEBIAN/
 	install -m 0755 postinst debian/DEBIAN/
 	install -m 0755 prerm debian/DEBIAN/
-	gzip -9 debian/${DOCDIR}/changelog.Debian
+	gzip -9n debian/${DOCDIR}/changelog.Debian
 	dpkg-deb --root-owner-group --build debian
 	mv debian.deb ${DEB}
 	rm -rf debian
@@ -74,11 +74,14 @@ ${MFSBDEV_BINARY}: Makefile
 
 ${MFSBDEV_DEB}: ${MFSBDEV_BINARY}
 	rm -rf "${MFSBDEV_BUILD}/package"
-	install -D -m 0755 "${MFSBDEV_BINARY}" "${MFSBDEV_BUILD}/package${PREFIX}/libexec/pve-moosefs/mfsbdev"
-	install -D -m 0644 "${MFSBDEV_BUILD}/source/COPYING" "${MFSBDEV_BUILD}/package${PREFIX}/share/doc/${MFSBDEV_PACKAGE}/copyright"
+	install -D -s -m 0755 "${MFSBDEV_BINARY}" "${MFSBDEV_BUILD}/package${PREFIX}/libexec/pve-moosefs/mfsbdev"
+	install -D -m 0644 copyright.mfsbdev "${MFSBDEV_BUILD}/package${PREFIX}/share/doc/${MFSBDEV_PACKAGE}/copyright"
+	sed -e s/@@VERSION@@/${VERSION}/ -e s/@@PKGRELEASE@@/${PKGREL}/ < changelog.mfsbdev.in | gzip -9n > "${MFSBDEV_BUILD}/package${PREFIX}/share/doc/${MFSBDEV_PACKAGE}/changelog.Debian.gz"
+	chmod 0644 "${MFSBDEV_BUILD}/package${PREFIX}/share/doc/${MFSBDEV_PACKAGE}/changelog.Debian.gz"
 	install -d "${MFSBDEV_BUILD}/package/DEBIAN"
 	sed -e s/@@VERSION@@/${VERSION}/ -e s/@@PKGRELEASE@@/${PKGREL}/ -e s/@@ARCH@@/${MFSBDEV_ARCH}/ < control.mfsbdev.in > "${MFSBDEV_BUILD}/package/DEBIAN/control"
 	dpkg-deb --root-owner-group --build "${MFSBDEV_BUILD}/package" "$@"
+	lintian "$@"
 
 .PHONY: clean
 clean:
