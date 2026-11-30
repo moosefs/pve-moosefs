@@ -541,6 +541,33 @@ sub moosefs_bdev_unmap_verified {
     return 1;
 }
 
+# Raw snapshots are separate MooseFS files, stored by snapshot and disk name.
+sub remove_disk_snapshots {
+    my ($image_dir, $name) = @_;
+
+    my $root = "$image_dir/snaps";
+    return if -l $root;
+    if (!opendir(my $directory, $root)) {
+        return if $!{ENOENT};
+        die "cannot open MooseFS snapshot directory '$root': $!\n";
+    } else {
+        for my $entry (readdir($directory)) {
+            next if $entry eq '.' || $entry eq '..';
+            my ($snapshot) = $entry =~ /\A([-\w.]+)\z/;
+            next if !defined($snapshot);
+            my $path = "$root/$snapshot";
+            next if -l $path || !-d $path;
+
+            my $file = "$path/$name";
+            unlink($file) or die "cannot delete MooseFS snapshot '$file': $!\n"
+                if -f $file && !-l $file;
+            rmdir($path);
+        }
+        closedir($directory);
+    }
+    rmdir($root);
+}
+
 sub free_image {
     my ($class, $storeid, $scfg, $volname, $isBase, $format_param) = @_;
 
@@ -556,34 +583,25 @@ sub free_image {
     my ($vtype, $parsed_name, $vmid, undef, undef, undef, $vol_format) = $class->parse_volname($volname);
 
     return $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param)
-        if !$scfg->{mfsbdev} || $vtype ne 'images' || $vol_format ne 'raw'
+        if $vtype ne 'images' || $vol_format ne 'raw'
         || $parsed_name =~ /^vm-\d+-(?:state-|tpmstate)/;
 
-    my $mfs_internal_path = "/images/$vmid/$parsed_name";
-    my $image_file_path = "$scfg->{path}$mfs_internal_path";
-    return $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param)
-        if !moosefs_bdev_unmap_verified($scfg, $mfs_internal_path);
+    ($vmid) = $vmid =~ /\A([0-9]+)\z/ or die "invalid MooseFS volume owner\n";
+    ($parsed_name) = $parsed_name =~ /\A([-\w.]+)\z/ or die "invalid MooseFS volume name\n";
+    my ($mountpoint) = $scfg->{path} =~ m{\A(/.+)\z} or die "invalid MooseFS storage path\n";
+    my $image_dir = "$mountpoint/images/$vmid";
+    my $file = "$image_dir/$parsed_name";
 
-    if (-e $image_file_path) {
-        unlink($image_file_path) or die "cannot delete '$image_file_path' after unmap: $!\n";
+    my $result;
+    if ($scfg->{mfsbdev} && moosefs_bdev_unmap_verified($scfg, "/images/$vmid/$parsed_name")) {
+        unlink($file) or die "cannot delete '$file' after unmap: $!\n" if -e $file;
+    } else {
+        $result = $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param);
     }
 
-    # Remove empty VM image directory to prevent future allocation issues
-    my $image_dir_path = "$scfg->{path}/images/$vmid";
-    if (-d $image_dir_path) {
-        opendir(my $dh, $image_dir_path) or log_debug "[free_image] Cannot open directory $image_dir_path: $!";
-        if ($dh) {
-            my @contents = grep { $_ ne '.' && $_ ne '..' } readdir($dh);
-            closedir($dh);
-
-            if (@contents == 0) {
-                log_debug "[free_image] Removing empty VM directory: $image_dir_path";
-                rmdir($image_dir_path) or log_debug "[free_image] Failed to remove empty directory $image_dir_path: $!";
-            }
-        }
-    }
-
-    return undef;
+    remove_disk_snapshots($image_dir, $parsed_name);
+    rmdir($image_dir);
+    return $result;
 }
 
 sub is_nbd_lock_conflict {
