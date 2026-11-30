@@ -17,6 +17,7 @@ use Time::HiRes ();
 
 use PVE::Storage::Plugin;
 use PVE::Tools qw(run_command);
+use PVE::Network;
 use PVE::ProcFSTools;
 
 use base qw(PVE::Storage::Plugin);
@@ -1294,6 +1295,14 @@ sub status {
     return undef if !moosefs_is_mounted($mfsmaster, $mfsport, $path, $cache->{mountdata}, $mfssubfolder);
 
     return $class->SUPER::status($storeid, $scfg, $cache);
+}
+
+# Proxmox calls this before using a storage. Don't touch the mount here: if the
+# master is unreachable, even a stat blocks and can't be interrupted.
+sub check_connection {
+    my ($class, $storeid, $scfg) = @_;
+
+    return PVE::Network::tcp_ping($scfg->{mfsmaster} // 'mfsmaster', $scfg->{mfsport} // 9421, 2);
 }
 
 sub activate_storage {
