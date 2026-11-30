@@ -84,6 +84,30 @@ ${MFSBDEV_DEB}: ${MFSBDEV_BINARY}
 	dpkg-deb --root-owner-group --build "${MFSBDEV_BUILD}/package" "$@"
 	lintian "$@"
 
+# Syntax checks only. Needs no Proxmox files or test nodes.
+.PHONY: test
+test:
+	for f in tests/*.sh; do bash -n "$$f" || exit 1; done
+	for f in postinst prerm pve-container-patch pve-ui-patch; do sh -n "$$f" || exit 1; done
+
+# make test-patches LXC=/path/to/LXC.pm UI=/path/to/pvemanagerlib.js (unmodified files)
+.PHONY: test-patches
+test-patches:
+	@test -n "${LXC}" && test -n "${UI}" || { echo "usage: make test-patches LXC=<LXC.pm> UI=<pvemanagerlib.js>"; exit 1; }
+	tests/pve-container-patch.sh "${LXC}"
+	tests/pve-ui-patch.sh "${UI}"
+
+# These test the installed plugin, not this checkout. Run them on a test node.
+.PHONY: test-api
+test-api:
+	perl tests/storage-api.pl
+
+# Creates and deletes a test disk. make test-nbd STORAGE=<NBD storage> VMID=<unused ID>
+.PHONY: test-nbd
+test-nbd:
+	@test -n "${STORAGE}" && test -n "${VMID}" || { echo "usage: make test-nbd STORAGE=<NBD storage> VMID=<unused ID>"; exit 1; }
+	perl -T tests/nbd-mapping.pl "${STORAGE}" "${VMID}"
+
 .PHONY: clean
 clean:
 	rm -rf debian .mfsbdev-build *.deb ${PACKAGE}-*.tar.gz dist *.1 *.tmp
