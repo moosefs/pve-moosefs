@@ -15,12 +15,11 @@ for original in "$@"; do
     name=$original
     dir=$work/case; rm -rf "$dir"; mkdir "$dir"; f=$dir/pvemanagerlib.js
     install -m 0644 "$original" "$f"; sums "$original"
-    if grep -q 'plugins/storage/plugin' "$original"; then generated=1; else generated=0; fi
 
     check "apply succeeds" 'run apply'
     check "no warning on a matching file" '! grep -qi warning "$work/out"'
     check "dashboard fix is present" 'grep -q moosefsCapacityEndpoints "$f"'
-    check "our dialog is only used without generated ones" '[ "$(grep -c "PVE.storage.MooseFSInputPanel" "$f")" = $((1 - generated)) ]'
+    check "our old dialog is not added" '! grep -q "PVE.storage.MooseFSInputPanel" "$f"'
     check "result is valid JavaScript" '! command -v node >/dev/null || node --check "$f"'
     check "mode is kept" '[ "$(stat -c %a "$f")" = 644 ]'
     cp "$f" "$work/applied"
@@ -30,6 +29,7 @@ for original in "$@"; do
 
     # Files patched by earlier versions always have our dialog.
     patch --force --silent --fuzz=0 --no-backup-if-mismatch "$f" "$here/pve-moosefs.patch" >/dev/null
+    check "the old dialog is there to remove" 'grep -q "PVE.storage.MooseFSInputPanel" "$f"'
     check "a file patched by v0.1.11 is updated" 'run apply && cmp -s "$work/applied" "$f"'
     check "without a stale-file warning" '! grep -qi warning "$work/out"'
 

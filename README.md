@@ -122,12 +122,11 @@ and fencing remain with Proxmox.
 2. Navigate to **Datacenter → Storage**
 3. Click **Add → MooseFS** and complete the wizard
 
-If your Proxmox version can generate storage dialogs (`pve-manager` 9.2.30 and
-later), the plugin uses that and MooseFS is listed under **Custom Plugins**.
-On older versions, it adds its own dialog. Both list it as **MooseFS**.
+MooseFS is listed under **Custom Plugins**. Proxmox generates this dialog from
+the plugin's settings.
 
-New storage is marked as shared unless you turn that off. The generated dialog
-doesn't show this option; use `pvesm` to change it.
+New storage is marked as shared. The dialog doesn't show this option; use
+`pvesm` to change it.
 
 ### Via Command Line
 
