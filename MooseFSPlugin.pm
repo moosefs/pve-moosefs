@@ -83,22 +83,41 @@ sub moosefs_bdev_is_active {
     return defined($sock) ? 1 : 0;
 }
 
-sub moosefs_bdev_unit_name {
-    my ($socket) = @_;
-
-    return 'pve-moosefs-bdev.service' if $socket eq '/dev/mfs/nbdsock';
+sub moosefs_service_name {
+    my ($prefix, $path) = @_;
 
     my $instance;
-    run_command(['/usr/bin/systemd-escape', '--path', '--', $socket],
+    run_command(['/usr/bin/systemd-escape', '--path', '--', $path],
         outfunc => sub { $instance = shift; },
-        errmsg => "cannot escape mfsbdev socket path '$socket'");
+        errmsg => "cannot escape MooseFS service path '$path'");
     ($instance) = ($instance // '') =~ /\A([-a-zA-Z0-9:_.\\]+)\z/;
-    die "cannot name mfsbdev service for '$socket'\n" if !defined($instance);
-    my $unit = "pve-moosefs-bdev\@$instance.service";
+    die "cannot name MooseFS service for '$path'\n" if !defined($instance);
+    my $unit = "$prefix\@$instance.service";
 
-    # Some valid UNIX socket paths exceed systemd's unit limit after escaping.
     return length($unit) < 256 ? $unit
-        : 'pve-moosefs-bdev-long-' . sha256_hex($socket) . '.service';
+        : "$prefix-long-" . sha256_hex($path) . '.service';
+}
+
+sub moosefs_service_password {
+    my ($service, $cmd, $password, $option, $value_prefix) = @_;
+    return ($cmd, undef) if !defined($password);
+
+    my $credential = File::Temp->new(DIR => '/run');
+    print {$credential} $password or die "cannot write MooseFS credential: $!\n";
+    close($credential) or die "cannot close MooseFS credential: $!\n";
+    push @$service, '--property=LoadCredential=moosefs-password:' . $credential->filename;
+    # Keep the password out of the unit metadata and preserve it as supplied.
+    my $launch = ['/usr/bin/perl', '-e', q{
+        my ($option, $prefix, $program, @args) = @ARGV;
+        my $file = "$ENV{CREDENTIALS_DIRECTORY}/moosefs-password";
+        open(my $credential, '<', $file) or die "cannot open credential: $!";
+        local $/;
+        my $password = <$credential> // '';
+        close($credential) or die "cannot close credential: $!";
+        exec { $program } $program, @args, $option, $prefix . $password
+            or die "cannot exec MooseFS client: $!";
+    }, '--', $option, $value_prefix, @$cmd];
+    return ($launch, $credential);
 }
 
 sub moosefs_start_bdev {
@@ -128,7 +147,8 @@ sub moosefs_start_bdev {
         File::Path::make_path(dirname($scfg->{mfsnbdlink}), { mode => 0755 });
     }
     my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
-    my $unit = moosefs_bdev_unit_name($socket);
+    my $unit = $socket eq '/dev/mfs/nbdsock' ? 'pve-moosefs-bdev.service'
+        : moosefs_service_name('pve-moosefs-bdev', $socket);
     my $cmd = mfsbdev_command($scfg, 'start', '-F', '-H', $mfsmaster,
         '-S', $mfssubfolder || '/', '-o', 'mfsioretries=99999999');
     push @$cmd, '-P', $mfsport if defined($mfsport);
@@ -141,24 +161,7 @@ sub moosefs_start_bdev {
         '--expand-environment=no', '--unit', $unit, '--property=Type=exec',
         '--description', "MooseFS NBD bridge ($socket)",
         qq{--property=ExecStop=:/usr/sbin/mfsbdev stop -l "$stop_socket"});
-    my $credential;
-    if (defined($mfspassword)) {
-        # Keep passwords out of the transient unit's command line and metadata.
-        $credential = File::Temp->new(DIR => '/run');
-        print {$credential} $mfspassword or die "cannot write mfsbdev credential: $!\n";
-        close($credential) or die "cannot close mfsbdev credential: $!\n";
-        push @service, '--property=LoadCredential=moosefs-password:' . $credential->filename;
-        # Pass the original password as-is. mfsbdev -x strips line endings and
-        # rejects single-character passwords in some supported versions.
-        $cmd = ['/usr/bin/perl', '-e', q{
-            my $file = "$ENV{CREDENTIALS_DIRECTORY}/moosefs-password";
-            open(my $credential, '<', $file) or die "cannot open credential: $!";
-            local $/;
-            my $password = <$credential> // '';
-            close($credential) or die "cannot close credential: $!";
-            exec { $ARGV[0] } @ARGV, '-p', $password or die "cannot exec mfsbdev: $!";
-        }, '--', @$cmd];
-    }
+    ($cmd, my $credential) = moosefs_service_password(\@service, $cmd, $mfspassword, '-p', '');
 
     eval {
         run_command([@service, '--', @$cmd], timeout => 10,
@@ -197,51 +200,31 @@ sub moosefs_stop_bdev {
 sub moosefs_mount {
     my ($scfg) = @_;
 
-    my $mfsmaster = $scfg->{mfsmaster} // 'mfsmaster';
+    my $master = $scfg->{mfsmaster} // 'mfsmaster';
+    my $port = $scfg->{mfsport} // '9421';
+    my $subfolder = $scfg->{mfssubfolder};
+    my $path = $scfg->{path};
 
-    my $mfspassword = $scfg->{mfspassword};
+    my $unit = moosefs_service_name('pve-moosefs-mount', $path);
+    my @service = ('/usr/bin/systemd-run', '--quiet', '--collect',
+        '--expand-environment=no', '--unit', $unit, '--property=Type=forking',
+        '--property=TimeoutStartSec=20s', '--description', "MooseFS mount ($path)");
+    my $cmd = ['/usr/bin/mfsmount', '-o', "mfsmaster=$master", '-o', "mfsport=$port",
+        '-o', 'mfsioretries=99999999'];
+    push @$cmd, '-o', "mfssubfolder=$subfolder" if defined($subfolder);
+    push @$cmd, $path;
+    ($cmd, my $credential) = moosefs_service_password(
+        \@service, $cmd, $scfg->{mfspassword}, '-o', 'mfspassword=');
 
-    my $mfsport = $scfg->{mfsport};
-
-    my $mfssubfolder = $scfg->{mfssubfolder};
-
-    my $cmd = ['/usr/bin/mfsmount'];
-
-    if (defined $mfsmaster) {
-        push @$cmd, '-o', "mfsmaster=$mfsmaster";
-    }
-
-    if (defined $mfsport) {
-        push @$cmd, '-o', "mfsport=$mfsport";
-    }
-
-    if (defined $mfspassword) {
-        push @$cmd, '-o', "mfspassword=$mfspassword";
-    }
-
-    if (defined $mfssubfolder) {
-        push @$cmd, '-o', "mfssubfolder=$mfssubfolder";
-    }
-
-    push @$cmd, '-o', "mfsioretries=99999999";
-
-    push @$cmd, $scfg->{path};
-
-    eval { run_command($cmd, errmsg => "mount error"); };
-    if ($@) {
-        my $error = $@;
-        # Provide helpful context if mount fails
-        if ($error =~ /can't resolve hostname|connection refused|no route to host|network unreachable/i) {
-            die "Failed to mount MooseFS storage: Cannot connect to MooseFS master '$mfsmaster' on port $mfsport.\n" .
-                "Please verify:\n" .
-                "  1. MooseFS master server is running\n" .
-                "  2. Hostname '$mfsmaster' resolves correctly\n" .
-                "  3. Port $mfsport is accessible from this host\n" .
-                "  4. Network connectivity to the MooseFS master\n\n" .
-                "Original error: $error";
-        }
-        die $error;
-    }
+    eval {
+        run_command([@service, '--', @$cmd], timeout => 25,
+            errmsg => "cannot start MooseFS mount service $unit");
+    };
+    my $error = $@;
+    return if moosefs_is_mounted($master, $port, $path,
+        PVE::ProcFSTools::parse_proc_mounts(), $subfolder);
+    die $error if $error;
+    die "MooseFS mount service $unit did not mount '$path'; check its journal\n";
 }
 
 sub moosefs_unmount {
@@ -255,7 +238,7 @@ sub moosefs_unmount {
 
     my $mfsport = $scfg->{mfsport} // '9421';
 
-    if (moosefs_is_mounted($mfsmaster, $mfsport, $path, $mountdata)) {
+    if (moosefs_is_mounted($mfsmaster, $mfsport, $path, $mountdata, $scfg->{mfssubfolder})) {
         my $cmd = ['/bin/umount', $path];
         run_command($cmd, errmsg => 'umount error');
     }
