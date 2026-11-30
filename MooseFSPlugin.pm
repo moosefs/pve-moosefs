@@ -589,7 +589,7 @@ sub moosefs_bdev_unmap_verified {
 
     my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
     return 0 if !-e $socket && !-l $socket;
-    return 0 if !moosefs_bdev_find_mapping($scfg, $mfs_path);
+    my $mapped = moosefs_bdev_find_mapping($scfg, $mfs_path) or return 0;
 
     eval {
         run_command(mfsbdev_command($scfg, 'unmap', '-f', $mfs_path),
@@ -599,6 +599,16 @@ sub moosefs_bdev_unmap_verified {
     if (moosefs_bdev_find_mapping($scfg, $mfs_path)) {
         die "MooseFS device '$mfs_path' is still mapped after unmap: $unmap_error\n";
     }
+
+    # The kernel can release the device a few milliseconds later. Only warn if it
+    # takes too long, since another disk may already be using the device.
+    my ($name) = $mapped =~ m{\A/dev/(nbd[0-9]+)\z};
+    for my $attempt (0 .. 100) {
+        Time::HiRes::usleep(20_000) if $attempt;
+        my $sectors = eval { PVE::Tools::file_read_firstline("/sys/class/block/$name/size") };
+        return 1 if !$sectors;
+    }
+    warn "$mapped still has a size 2 seconds after unmapping '$mfs_path'\n";
     return 1;
 }
 
