@@ -83,6 +83,24 @@ sub moosefs_bdev_is_active {
     return defined($sock) ? 1 : 0;
 }
 
+sub moosefs_bdev_unit_name {
+    my ($socket) = @_;
+
+    return 'pve-moosefs-bdev.service' if $socket eq '/dev/mfs/nbdsock';
+
+    my $instance;
+    run_command(['/usr/bin/systemd-escape', '--path', '--', $socket],
+        outfunc => sub { $instance = shift; },
+        errmsg => "cannot escape mfsbdev socket path '$socket'");
+    ($instance) = ($instance // '') =~ /\A([-a-zA-Z0-9:_.\\]+)\z/;
+    die "cannot name mfsbdev service for '$socket'\n" if !defined($instance);
+    my $unit = "pve-moosefs-bdev\@$instance.service";
+
+    # Some valid UNIX socket paths exceed systemd's unit limit after escaping.
+    return length($unit) < 256 ? $unit
+        : 'pve-moosefs-bdev-long-' . sha256_hex($socket) . '.service';
+}
+
 sub moosefs_start_bdev {
     my ($scfg) = @_;
 
@@ -110,7 +128,7 @@ sub moosefs_start_bdev {
         File::Path::make_path(dirname($scfg->{mfsnbdlink}), { mode => 0755 });
     }
     my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
-    my $unit = 'pve-moosefs-bdev-' . sha256_hex($socket) . '.service';
+    my $unit = moosefs_bdev_unit_name($socket);
     my $cmd = mfsbdev_command($scfg, 'start', '-F', '-H', $mfsmaster,
         '-S', $mfssubfolder || '/', '-o', 'mfsioretries=99999999');
     push @$cmd, '-P', $mfsport if defined($mfsport);
