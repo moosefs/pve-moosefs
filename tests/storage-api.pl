@@ -53,4 +53,31 @@ SKIP: {
     is($alloc->('vm-100-disk-1'), undef, 'an adapted name cannot replace an existing disk');
 }
 
+# New storage is shared unless the user says otherwise.
+my $check = sub {
+    my ($create, %config) = @_;
+    # The path can only be set when creating a storage.
+    my $base = $create ? { path => '/mnt/pve/test' } : {};
+    return $class->check_config('test', { %$base, %config }, $create, 1);
+};
+is($check->(1)->{shared}, 1, 'new storage is shared by default');
+is($check->(1, shared => 0)->{shared}, 0, 'new storage can be unshared');
+is($check->(0, mfsport => '9421')->{shared}, undef, 'updating a storage does not change shared');
+
+SKIP: {
+    skip 'needs generated dialogs', 8 if !eval { require PVE::API2::Plugins::Storage::Plugin; 1 };
+    my $json = `pvesh get /plugins/storage/plugin/moosefs --output-format json`;
+    require JSON;
+    my $metadata = JSON::decode_json($json);
+    my $schema = $metadata->{schema};
+    is($metadata->{'display-name'}, 'MooseFS', 'dialog has a display name');
+    is($schema->{mfsmaster}->{title}, 'MooseFS Master', 'fields have labels');
+    is_deeply([grep { !$schema->{$_}->{title} } grep { /^mfs/ } keys %$schema], [], 'no label is missing');
+    is($schema->{mfspassword}->{sensitive}, 1, 'the password is hidden');
+    is($schema->{mfsnbdlink}->{'x-advanced'}, 1, 'the socket is an advanced setting');
+    is($schema->{mfsbdev}->{'x-advanced'}, 0, 'the block device option is not');
+    ok($schema->{shared}->{'x-hidden'} && !defined($schema->{shared}->{default}), 'shared is hidden and has no default');
+    is($schema->{path}->{optional}, 0, 'the path is required');
+}
+
 done_testing();

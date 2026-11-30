@@ -286,11 +286,17 @@ sub plugindata {
                     { images => 1 } ],
         format => [ { raw => 1, qcow2 => 1, vmdk => 1 } , 'raw' ],
         shared => 1,
+        # Used by the storage dialog that Proxmox generates since API 17.
+        meta => { 'display-name' => 'MooseFS' },
+        'advanced-properties' => { mfsnbdlink => 1, mfspassword => 1, mfssubfolder => 1 },
+        # The dialog can't tick this by default: it leaves out values that match
+        # the default, and removes them on edit. check_config() sets it instead.
+        'hidden-properties' => { shared => 1 },
     };
 }
 
 sub properties {
-    return {
+    my $properties = {
         mfsmaster => {
             description => "MooseFS master to use for connection (default 'mfsmaster').",
             type => 'string',
@@ -316,6 +322,32 @@ sub properties {
             type => 'string',
         }
     };
+
+    # Labels and hints for the generated storage dialog.
+    if (api() >= 17) {
+        my $titles = {
+            mfsmaster => 'MooseFS Master',
+            mfsport => 'Master Port',
+            mfspassword => 'Password',
+            mfssubfolder => 'Subfolder',
+            mfsbdev => 'Use Block Device',
+            mfsnbdlink => 'NBD Socket',
+        };
+        $properties->{$_}->{title} = $titles->{$_} for keys %$titles;
+        # Only hides the value in the dialog. It is still kept in storage.cfg.
+        $properties->{mfspassword}->{sensitive} = 1;
+    }
+
+    return $properties;
+}
+
+# Proxmox only marks its own network storage types as shared automatically.
+sub check_config {
+    my ($class, $storeid, $config, $create, @args) = @_;
+
+    my $opts = $class->SUPER::check_config($storeid, $config, $create, @args);
+    $opts->{shared} = 1 if $create && !defined($opts->{shared});
+    return $opts;
 }
 
 sub options {
@@ -328,7 +360,7 @@ sub options {
         mfspassword => { optional => 1 },
         mfssubfolder => { optional => 1 },
         mfsbdev => { optional => 1 },
-        mfsnbdlink => { optional => 1, advanced => 1 },
+        mfsnbdlink => { optional => 1 },
         nodes => { optional => 1 },
         disable => { optional => 1 },
         shared => { optional => 1 },
