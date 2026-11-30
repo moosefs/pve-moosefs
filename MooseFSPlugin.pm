@@ -860,6 +860,11 @@ sub path {
         return wantarray ? ($tpm_path, $tpm_vmid, $tpm_vtype) : $tpm_path;
     }
 
+    # PVE's raw importer streams into the backing file before activation.
+    if (ref($scfg) eq 'HASH' && $scfg->{moosefs_raw_import}) {
+        return $class->SUPER::filesystem_path($scfg, $volname, $snapname);
+    }
+
     # fallback to default if bdev not enabled
     if (!ref($scfg) || !$scfg->{mfsbdev}) {
         return $class->filesystem_path($scfg, $volname, $snapname);
@@ -1292,9 +1297,14 @@ sub volume_import {
 
     log_debug "[volume_import] Starting import: volname=$volname, format=$format, storeid=$storeid";
 
-    # Call parent implementation to perform the actual import
+    my $import_cfg = $scfg;
+    if ($scfg->{mfsbdev} && $format eq 'raw+size') {
+        my ($type, undef, undef, undef, undef, undef, $disk_format) = $class->parse_volname($volname);
+        $import_cfg = { %$scfg, moosefs_raw_import => 1 }
+            if $type eq 'images' && $disk_format eq 'raw';
+    }
     my $result = eval {
-        $class->SUPER::volume_import($scfg, $storeid, $fh, $volname, $format, $snapshot, $base_snapshot, $with_snapshots, $allow_rename);
+        $class->SUPER::volume_import($import_cfg, $storeid, $fh, $volname, $format, $snapshot, $base_snapshot, $with_snapshots, $allow_rename);
     };
 
     if (my $import_err = $@) {
@@ -1308,15 +1318,14 @@ sub volume_import {
     my $imported_volname = $result;
     $imported_volname =~ s/^[^:]+://;  # Strip "storeid:" prefix
 
-    # Verify and remap the imported volume for mfsbdev volumes
+    # Verify the backing image now. Activation maps it when a consumer needs it.
     if ($scfg->{mfsbdev}) {
         my ($vtype, $name, $vmid, undef, undef, undef, $file_format) = eval { $class->parse_volname($imported_volname) };
 
         if ($vtype eq 'images' && $file_format eq 'raw') {
-            log_debug "[volume_import] Verifying and remapping mfsbdev volume: $imported_volname";
+            log_debug "[volume_import] Verifying imported MooseFS volume: $imported_volname";
 
             my $image_path = "$scfg->{path}/images/$vmid/$name";
-            my $mfs_path = "/images/$vmid/$name";
 
             # Verification: Check image file exists and has valid size
             if (!-e $image_path) {
@@ -1335,27 +1344,6 @@ sub volume_import {
             }
 
             log_debug "[volume_import] Verification passed: $imported_volname ($actual_size_bytes bytes)";
-
-            # Remap the volume to NBD on the destination node
-            # This ensures the volume is properly mapped after migration
-            log_debug "[volume_import] Remapping volume to NBD device after import";
-
-            # Start mfsbdev if not already running
-            if (!moosefs_bdev_is_active($scfg)) {
-                log_debug "[volume_import] Starting mfsbdev daemon";
-                moosefs_start_bdev($scfg);
-            }
-
-            # Map the volume to an NBD device
-            my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $actual_size_bytes);
-
-            eval { run_command($map_cmd, errmsg => "Failed to remap $mfs_path after import"); };
-            if ($@) {
-                log_debug "[volume_import] WARNING: Failed to remap volume after import: $@";
-                # Don't fail the import if remapping fails - the volume can be mapped later when activated
-            } else {
-                log_debug "[volume_import] Successfully remapped $imported_volname to NBD device";
-            }
         }
     }
 
