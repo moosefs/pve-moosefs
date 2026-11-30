@@ -1044,13 +1044,10 @@ sub volume_resize {
     die "cannot shrink MooseFS volume '$storeid:$volname'\n" if $size < $old_size;
 
     my ($device, $device_size);
-    if (moosefs_bdev_is_active($scfg)) {
-        run_command(mfsbdev_command($scfg, 'list'), outfunc => sub {
-            my ($line) = @_;
-            if ($line =~ m{^file:\s+\Q$mfs_path\E\s+;\s+device:\s+/dev/(nbd\d+)\s+;}) {
-                $device = $1;
-            }
-        }, errmsg => "cannot check NBD mapping for '$storeid:$volname'");
+    my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
+    if (-e $socket || -l $socket) {
+        my $mapping = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0);
+        ($device) = $mapping =~ m{\A/dev/(nbd[0-9]+)\z} if defined($mapping);
     }
     if (defined($device)) {
         my $sysfs = "/sys/class/block/$device";
