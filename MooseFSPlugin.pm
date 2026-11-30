@@ -1200,16 +1200,17 @@ sub volume_snapshot_delete {
         return PVE::Storage::Plugin::volume_snapshot_delete(@_);
     }
 
-    # Wrap the snapshot deletion with NBD unmapping to prevent daemon crashes
-    return $class->with_nbd_unmapped($scfg, $volname, sub {
-        my $mountpoint = $scfg->{path};
+    ($vmid) = $vmid =~ /\A([0-9]+)\z/ or die "invalid snapshot volume owner\n";
+    ($name) = $name =~ /\A([-\w.]+)\z/ or die "invalid snapshot volume name\n";
+    ($snap) = $snap =~ /\A([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\z/
+        or die "invalid snapshot name\n";
 
-        my $cmd = ['/usr/bin/mfsrmsnapshot', "$mountpoint/images/$vmid/snaps/$snap/$name"];
-
-        run_command($cmd, errmsg => 'An error occurred while deleting the snapshot');
-
-        return undef;
-    });
+    my $snapdir = "$scfg->{path}/images/$vmid/snaps/$snap";
+    run_command(['/usr/bin/mfsrmsnapshot', "$snapdir/$name"],
+        errmsg => 'An error occurred while deleting the snapshot');
+    rmdir($snapdir);
+    rmdir("$scfg->{path}/images/$vmid/snaps");
+    return undef;
 }
 
 sub volume_snapshot_rollback {
