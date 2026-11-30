@@ -860,6 +860,8 @@ sub path {
         return wantarray ? ($tpm_path, $tpm_vmid, $tpm_vtype) : $tpm_path;
     }
 
+    return $class->filesystem_path($scfg, $volname, $snapname) if defined($snapname);
+
     # PVE's raw importer streams into the backing file before activation.
     if (ref($scfg) eq 'HASH' && $scfg->{moosefs_raw_import}) {
         return $class->SUPER::filesystem_path($scfg, $volname, $snapname);
