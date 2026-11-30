@@ -60,60 +60,6 @@ This plugin enables native support for MooseFS as a storage backend in Proxmox V
    dpkg -i *.deb
    ```
 
-### Upgrading from v0.1.11 or earlier
-
-Those versions save a copy of the Proxmox web UI and restore it when the
-plugin is upgraded or removed. If Proxmox has been upgraded since, this
-replaces the web UI with an old version. Before upgrading or removing the
-plugin, delete the saved copy on each node, then reinstall `pve-manager` to
-get the right web UI:
-
-```bash
-rm /usr/share/pve-manager/js/pvemanagerlib.js.dpkg-backup
-apt install --reinstall pve-manager
-```
-
-This also removes the plugin's web UI changes until you install the new
-version, which adds them back. If you've already upgraded and see a warning
-that `pvemanagerlib.js` doesn't match the installed `pve-manager`, run only
-the second command. The new version then adds its changes back automatically.
-Reload the web UI in your browser afterwards.
-
-### Container move fix (issue #50)
-
-Without this fix, if a destination volume can't be deactivated during
-`pct move-volume --delete 1`, `pve-container` can delete the source and still
-report success. The plugin package patches `/usr/share/perl5/PVE/API2/LXC.pm`
-so the move fails and keeps the source. It reapplies the fix when a
-`pve-container` upgrade replaces the file, and reverts it when the plugin is
-removed. `dpkg -V pve-container` lists the file as modified.
-
-Only an exact match is patched. If Proxmox changes the code, the file is left
-alone, the upgrade still finishes, and a warning goes to the terminal and the
-system log (`journalctl -t pve-moosefs`). Avoid `pct move-volume --delete` on
-that node until the plugin is updated. To check a new version of the file:
-
-```bash
-tests/pve-container-patch.sh /path/to/unmodified/LXC.pm
-```
-
-### Building the packaged NBD bridge
-
-`make deb` builds the plugin and `pve-moosefs-mfsbdev` companion package.
-Build on Debian 13 with a C toolchain, Git, make, the Linux userspace headers
-and the usual Debian package tools, including Lintian. The bridge build fetches the pinned
-commit over HTTPS from the MooseFS source mirror. For an offline build, pass
-`MFSBDEV_SOURCE=/path/to/moosefs` with the pinned commit present in that
-checkout.
-
-Install both packages together. The packaged bridge is at
-`/usr/libexec/pve-moosefs/mfsbdev`. Existing daemons continue serving their
-current devices. Stop and drain a legacy bridge during maintenance so the
-next activation starts the packaged executable. Drain legacy bridges on each host before relying on slot reservations across multiple daemons. New mappings on that
-bridge use MooseFS shared-access mode for live migration. VM ownership
-and fencing remain with Proxmox.
-
-
 ## 🖥️ Mounting MooseFS Storage
 
 ### Via GUI
