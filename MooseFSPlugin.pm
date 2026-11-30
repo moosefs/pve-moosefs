@@ -6,6 +6,7 @@ use warnings;
 use Data::Dumper qw(Dumper);
 use Digest::SHA qw(sha256_hex);
 use File::Temp ();
+use Fcntl qw(O_CREAT O_EXCL O_WRONLY);
 use IO::File;
 use IO::Socket::UNIX;
 use File::Path;
@@ -469,26 +470,22 @@ sub alloc_image {
         if !$scfg->{mfsbdev} or $size <= 8 * 1024 or (defined($name) && $name =~ /^vm-\d+-state-/);
 
     die "mfsbdev only supports raw format" if $fmt ne 'raw';
-    $name = $class->find_free_diskname($storeid, $scfg, $vmid, $fmt) if !$name;
+    $name = $class->find_free_diskname($storeid, $scfg, $vmid, $fmt, 1) if !$name;
 
-    my $imagedir = "images/$vmid";
-    my $imagedir_path = "$scfg->{path}/$imagedir";
-    File::Path::make_path($imagedir_path);
+    ($vmid) = $vmid =~ /\A([0-9]+)\z/ or die "invalid MooseFS volume owner\n";
+    ($name) = $name =~ /\A([-\w.]+)\z/ or die "invalid MooseFS volume name\n";
+    my ($mountpoint) = $scfg->{path} =~ m{\A(/.+)\z} or die "invalid MooseFS storage path\n";
+    my $image_dir = "$mountpoint/images/$vmid";
+    File::Path::make_path($image_dir);
 
-    my $path = "/$imagedir/$name";
+    my $file = "$image_dir/$name";
+    sysopen(my $image, $file, O_WRONLY | O_CREAT | O_EXCL, 0666)
+        or die "cannot create MooseFS image '$file': $!\n";
 
-    # Size is in kibibytes, but MooseFS expects bytes
-    my $size_bytes = $size * 1024;
-
-    my $full_path = "$scfg->{path}$path";
-    log_debug "[alloc_image] Creating image file: $full_path with size $size_bytes bytes";
-    eval {
-        run_command(['truncate', '-s', $size_bytes, $full_path],
-            errmsg => "Failed to create image file");
-    };
-    if ($@) {
-        log_debug "[alloc_image] Failed to create file: $@";
-        die $@;
+    if (!truncate($image, $size * 1024) || !close($image)) {
+        my $error = $!;
+        unlink($file) or warn "cannot remove incomplete MooseFS image '$file': $!\n";
+        die "cannot set size of MooseFS image '$file': $error\n";
     }
 
     # Activation maps the volume when a consumer needs the block device.
