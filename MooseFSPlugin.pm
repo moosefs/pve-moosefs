@@ -465,8 +465,6 @@ sub alloc_image {
     # Size is in kibibytes, but MooseFS expects bytes
     my $size_bytes = $size * 1024;
 
-    # Create the file FIRST with the correct size
-    # mfsbdev map requires the file to exist before mapping
     my $full_path = "$scfg->{path}$path";
     log_debug "[alloc_image] Creating image file: $full_path with size $size_bytes bytes";
     eval {
@@ -478,30 +476,7 @@ sub alloc_image {
         die $@;
     }
 
-    # Check if NBD module is loaded before trying to map
-    my $nbd_loaded = -d "/sys/module/nbd";
-    if (!$nbd_loaded) {
-        # Try to load the nbd module
-        eval { run_command(['/usr/sbin/modprobe', 'nbd', 'max_part=16'], errmsg => 'Failed to load nbd module'); };
-        if ($@) {
-            # Clean up the file we just created
-            unlink $full_path;
-            die "NBD kernel module not loaded. Please run: modprobe nbd max_part=16\n";
-        }
-    }
-
-    # Now map the file to an NBD device
-    my $cmd = mfsbdev_command($scfg, 'map', '-f', $path, '-s', $size_bytes);
-    eval { run_command($cmd, errmsg => 'mfsbdev map failed'); };
-    if ($@) {
-        # Clean up the file on mapping failure
-        unlink $full_path;
-        if ($@ =~ /can't find free NBD device/) {
-            die "No free NBD devices available. Check if nbd module is loaded (lsmod | grep nbd) and increase max_part if needed\n";
-        }
-        die $@;
-    }
-
+    # Activation maps the volume when a consumer needs the block device.
     return "$vmid/$name";
 }
 
