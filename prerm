@@ -1,41 +1,19 @@
 #!/bin/sh
 set -e
 
-TARGET_FILE="/usr/share/pve-manager/js/pvemanagerlib.js"
-BACKUP_FILE="$TARGET_FILE.dpkg-backup"
-CAPACITY_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-moosefs-capacity.patch"
+DATADIR="/usr/share/libpve-storage-custom-moosefs-perl"
 
-# This script doesn't attempt to reverse the patch automatically
-# as it could lead to unintended consequences if the patched file
-# has been modified further. Instead, we'll just notify the user.
-
-CONTAINER_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-container-patch"
-
+# Only undo our exact changes. Never restore saved copies of Proxmox's files:
+# they could be from an older version. After an upgrade, the new version's
+# postinst applies its own changes.
 case "$1" in
     remove|upgrade|deconfigure)
-        # The new version's postinst applies its own copy after an upgrade.
-        if [ -x "$CONTAINER_PATCH" ]; then
-            "$CONTAINER_PATCH" revert || true
-        fi
-        if [ -f "$TARGET_FILE" ] && grep -q 'const moosefsCapacityEndpoints = new Map();' "$TARGET_FILE"; then
-            if patch --dry-run --batch --reverse "$TARGET_FILE" < "$CAPACITY_PATCH"; then
-                patch --batch --reverse "$TARGET_FILE" < "$CAPACITY_PATCH"
+        for helper in pve-container-patch pve-ui-patch; do
+            if [ -x "$DATADIR/$helper" ]; then
+                "$DATADIR/$helper" revert || true
             fi
-        fi
-        if [ -f "$BACKUP_FILE" ]; then
-            echo "Restoring original pvemanagerlib.js from backup"
-            cp -a "$BACKUP_FILE" "$TARGET_FILE"
-            rm -f "$BACKUP_FILE"
-            
-            # Restart the pveproxy service
-            if systemctl is-active pveproxy >/dev/null 2>&1; then
-                systemctl restart pveproxy
-            fi
-        else
-            echo "Note: No backup file found. The patch will remain applied."
-            echo "You may need to reinstall pve-manager to restore the original file"
-        fi
+        done
         ;;
 esac
 
-exit 0 
+exit 0

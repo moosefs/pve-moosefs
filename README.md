@@ -60,6 +60,25 @@ This plugin enables native support for MooseFS as a storage backend in Proxmox V
    dpkg -i *.deb
    ```
 
+### Upgrading from v0.1.11 or earlier
+
+Those versions save a copy of the Proxmox web UI and restore it when the
+plugin is upgraded or removed. If Proxmox has been upgraded since, this
+replaces the web UI with an old version. Before upgrading or removing the
+plugin, delete the saved copy on each node, then reinstall `pve-manager` to
+get the right web UI:
+
+```bash
+rm /usr/share/pve-manager/js/pvemanagerlib.js.dpkg-backup
+apt install --reinstall pve-manager
+```
+
+This also removes the plugin's web UI changes until you install the new
+version, which adds them back. If you've already upgraded and see a warning
+that `pvemanagerlib.js` doesn't match the installed `pve-manager`, run only
+the second command. The new version then adds its changes back automatically.
+Reload the web UI in your browser afterwards.
+
 ### Container move fix (issue #50)
 
 Without this fix, if a destination volume can't be deactivated during
@@ -103,6 +122,13 @@ and fencing remain with Proxmox.
 2. Navigate to **Datacenter → Storage**
 3. Click **Add → MooseFS** and complete the wizard
 
+If your Proxmox version can generate storage dialogs (`pve-manager` 9.2.30 and
+later), the plugin uses that and MooseFS is listed under **Custom Plugins**.
+On older versions, it adds its own dialog. Both list it as **MooseFS**.
+
+New storage is marked as shared unless you turn that off. The generated dialog
+doesn't show this option; use `pvesm` to change it.
+
 ### Via Command Line
 
 ```bash
@@ -117,6 +143,26 @@ This command creates a custom storage named `moosefs-vm-storage` using the Moose
 * `--mfspassword <password>` — use if your MooseFS export requires authentication
 * `--mfssubfolder <folder>` — mount a subfolder rather than the root of the MooseFS volume
 * `--mfsport <port>` — mount a MooseFS filesystem that uses a custom master port
+
+* `--mfsbdev 1` — use NBD block devices for raw disks
+* `--mfsnbdlink <path>` — socket for this storage's NBD bridge
+* `--shared 0` — don't mark the storage as shared
+
+### Choosing NBD for each disk
+
+NBD is set for a whole storage. To choose it for each disk, create two
+storages, each with its own MooseFS subfolder. Create the subfolders first:
+
+```bash
+pvesm add moosefs moosefs-bdev --path /mnt/pve/moosefs-bdev --mfsmaster <master> --mfssubfolder bdev --content images,rootdir --mfsbdev 1
+pvesm add moosefs moosefs-file --path /mnt/pve/moosefs-file --mfsmaster <master> --mfssubfolder files --content images,rootdir
+```
+
+Then pick a storage when you create a disk. Use **Move disk** (or **Move
+volume** for containers) to switch later; this copies the data. Don't point
+both storages at the same subfolder, or the same disk could be opened both as
+a file and through NBD. If you add another NBD storage with a different master
+or subfolder, give it its own `--mfsnbdlink`.
 
 ## 🙏 Credits
 

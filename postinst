@@ -1,62 +1,18 @@
 #!/bin/sh
 set -e
 
-TARGET_FILE="/usr/share/pve-manager/js/pvemanagerlib.js"
-PATCH_FILE="/usr/share/libpve-storage-custom-moosefs-perl/pve-moosefs.patch"
+DATADIR="/usr/share/libpve-storage-custom-moosefs-perl"
 
-CAPACITY_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-moosefs-capacity.patch"
-
-CONTAINER_PATCH="/usr/share/libpve-storage-custom-moosefs-perl/pve-container-patch"
-
-# Fix issue #50 in pve-container. dpkg runs this again with "triggered" when
-# an upgrade replaces LXC.pm. A mismatch only warns, so it can't break apt.
+# dpkg runs this again with "triggered" when an upgrade replaces one of the
+# files we change. A mismatch only warns, so it can't break apt.
 case "$1" in
     configure|triggered|abort-upgrade|abort-remove|abort-deconfigure)
-        "$CONTAINER_PATCH" apply || true
+        # Saved by older versions, which restored it over newer web UIs.
+        rm -f /usr/share/pve-manager/js/pvemanagerlib.js.dpkg-backup
+
+        "$DATADIR/pve-container-patch" apply || true
+        "$DATADIR/pve-ui-patch" apply || true
         ;;
 esac
 
-case "$1" in
-    configure)
-        if [ -f "$TARGET_FILE" ] && ! grep -q "moosefs:" "$TARGET_FILE"; then
-            echo "Applying MooseFS patch to $TARGET_FILE"
-            
-            # Create a backup with dpkg extension (standard Debian approach)
-            cp -a "$TARGET_FILE" "$TARGET_FILE.dpkg-backup"
-            
-            # Apply the patch using patch from Debian core utilities
-            if patch -p1 "$TARGET_FILE" < "$PATCH_FILE"; then
-                echo "MooseFS patch applied successfully"
-                
-                # Register the file modification with dpkg
-                if type dpkg-trigger >/dev/null 2>&1; then
-                    dpkg-trigger --no-await update-pvemanager
-                fi
-                
-                # Restart the pveproxy service
-                if systemctl is-active pveproxy >/dev/null 2>&1; then
-                    systemctl restart pveproxy
-                fi
-            else
-                echo "Error: Failed to apply patch, restoring from backup"
-                cp "$TARGET_FILE.dpkg-backup" "$TARGET_FILE"
-            fi
-        elif [ -f "$TARGET_FILE" ]; then
-            echo "MooseFS support already present in $TARGET_FILE, skipping patch"
-        else
-            echo "Warning: Target file $TARGET_FILE not found, cannot apply patch"
-        fi
-        if [ -f "$TARGET_FILE" ] && ! grep -q 'const moosefsCapacityEndpoints = new Map();' "$TARGET_FILE"; then
-            if patch --dry-run --batch --forward "$TARGET_FILE" < "$CAPACITY_PATCH"; then
-                patch --batch --forward "$TARGET_FILE" < "$CAPACITY_PATCH"
-                if systemctl is-active pveproxy >/dev/null 2>&1; then
-                    systemctl reload pveproxy
-                fi
-            else
-                echo "Warning: MooseFS dashboard capacity patch does not match the installed UI." >&2
-            fi
-        fi
-        ;;
-esac
-
-exit 0 
+exit 0

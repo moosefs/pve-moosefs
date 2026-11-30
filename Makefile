@@ -38,7 +38,7 @@ install:
 	# Install the patch file
 	install -d ${DESTDIR}${DATADIR}
 	install -m 0644 pve-moosefs.patch pve-moosefs-capacity.patch pve-container-move.patch ${DESTDIR}${DATADIR}/
-	install -m 0755 pve-container-patch ${DESTDIR}${DATADIR}/
+	install -m 0755 pve-container-patch pve-ui-patch ${DESTDIR}${DATADIR}/
 
 .PHONY: deb ${DEB} ${MFSBDEV_DEB}
 deb: ${DEB} ${MFSBDEV_DEB}

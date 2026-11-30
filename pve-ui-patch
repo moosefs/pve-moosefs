@@ -1,0 +1,84 @@
+#!/bin/sh
+# Apply or revert the MooseFS changes to Proxmox's web UI.
+#
+# Never restore a saved copy of this file: after a pve-manager upgrade, the
+# copy would be from the old version. Only undo our exact changes.
+#
+# Usage: pve-ui-patch apply|revert [pvemanagerlib.js [pve-manager.md5sums]]
+set -eu
+
+action=${1:-}
+target=${2:-/usr/share/pve-manager/js/pvemanagerlib.js}
+md5sums=${3:-}
+dir=$(dirname "$0")
+dialog=$dir/pve-moosefs.patch
+capacity=$dir/pve-moosefs-capacity.patch
+status=0
+
+case "$action" in
+    apply|revert) ;;
+    *) echo "usage: $0 apply|revert [pvemanagerlib.js [pve-manager.md5sums]]" >&2; exit 2 ;;
+esac
+
+warn() {
+    echo "Warning: $1" >&2
+    if command -v logger >/dev/null 2>&1; then
+        logger -t pve-moosefs -p user.warning -- "$1" || true
+    fi
+}
+
+# Checksums of the files in the installed pve-manager.
+list_md5sums() {
+    if [ -n "$md5sums" ]; then
+        cat "$md5sums"
+    else
+        dpkg-query --control-show pve-manager md5sums
+    fi
+}
+
+[ -f "$target" ] || exit 0
+
+tmp=$(mktemp "$(dirname "$target")/.pvemanagerlib.js.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+cp -p "$target" "$tmp"
+
+# change PATCH [--reverse]: change the copy only if the whole patch fits exactly.
+change() {
+    patch --dry-run --force --silent --fuzz=0 --reject-file=- ${2:-} "$tmp" "$1" >/dev/null 2>&1 || return 1
+    patch --force --silent --fuzz=0 --no-backup-if-mismatch --reject-file=- ${2:-} "$tmp" "$1" >/dev/null
+}
+
+# Start from the file without our changes. Each one may or may not be there.
+change "$capacity" --reverse || true
+change "$dialog" --reverse || true
+
+if [ "$action" = apply ]; then
+    expected=$(list_md5sums 2>/dev/null | sed -n 's|^\([0-9a-f]\{32\}\)  usr/share/pve-manager/js/pvemanagerlib\.js$|\1|p')
+    actual=$(md5sum < "$tmp" | cut -d' ' -f1)
+    if [ -n "$expected" ] && [ "$actual" != "$expected" ]; then
+        warn "$target doesn't match the installed pve-manager. Older MooseFS plugin versions could restore an outdated web UI after a Proxmox upgrade; another tool may also have changed it. To repair it, run: apt install --reinstall pve-manager"
+    fi
+
+    # Newer versions of Proxmox generate a dialog from the plugin's properties.
+    # Adding ours would override it.
+    if ! grep -q 'plugins/storage/plugin' "$tmp" && ! change "$dialog"; then
+        warn "the MooseFS storage dialog doesn't match $target and was not added. Use pvesm to manage MooseFS storage on this node."
+        status=1
+    fi
+    if ! change "$capacity"; then
+        warn "the MooseFS dashboard fix doesn't match $target and was not added. The dashboard may count the same MooseFS cluster more than once."
+        status=1
+    fi
+fi
+
+if ! cmp -s "$tmp" "$target"; then
+    mv -f "$tmp" "$target"
+    echo "MooseFS web UI changes: $action done"
+    # Let pve-manager reload pveproxy.
+    if [ -n "${DPKG_MAINTSCRIPT_PACKAGE:-}" ]; then
+        dpkg-trigger --no-await pve-api-updates || true
+    fi
+fi
+
+exit $status
