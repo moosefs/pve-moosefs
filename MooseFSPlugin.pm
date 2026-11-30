@@ -6,7 +6,7 @@ use warnings;
 use Data::Dumper qw(Dumper);
 use Digest::SHA qw(sha256_hex);
 use File::Temp ();
-use Fcntl qw(O_CREAT O_EXCL O_WRONLY);
+use Fcntl qw(O_CREAT O_EXCL O_RDONLY O_WRONLY);
 use IO::File;
 use IO::Socket::UNIX;
 use File::Path;
@@ -602,6 +602,59 @@ sub moosefs_bdev_unmap_verified {
     return 1;
 }
 
+# Describe what is using an NBD device, or return undef if nothing is.
+sub nbd_device_user {
+    my ($device) = @_;
+
+    my ($name) = $device =~ m{\A/dev/(nbd[0-9]+)\z} or die "invalid NBD device '$device'\n";
+
+    # Mounts (including those inside containers), device mapper and swap claim
+    # the device exclusively. Partitions claim it through the whole disk.
+    sysopen(my $fh, "/dev/$name", O_RDONLY | O_EXCL) or return "a mount or another device ($!)";
+    close($fh);
+
+    for my $file (glob("/sys/block/loop*/loop/backing_file")) {
+        my $backing = eval { PVE::Tools::file_read_firstline($file) } // next;
+        my $target = -l $backing ? readlink($backing) : $backing;
+        return "loop device $1"
+            if $target =~ m{\A/dev/\Q$name\E(?:p[0-9]+)?\z} && $file =~ m{/(loop[0-9]+)/};
+    }
+
+    # Only read the links. Following one could block on an unreachable storage.
+    opendir(my $proc, '/proc') or die "cannot check for users of $device: $!\n";
+    for my $entry (readdir($proc)) {
+        my ($pid) = $entry =~ /\A([0-9]+)\z/ or next;
+        my $exe = readlink("/proc/$pid/exe") // '';
+        next if $exe =~ m{/mfsbdev(?: \(deleted\))?\z};
+        opendir(my $fds, "/proc/$pid/fd") or next;
+        for my $fd (readdir($fds)) {
+            my $target = readlink("/proc/$pid/fd/$fd") // next;
+            return "process $pid ($exe)" if $target =~ m{\A/dev/\Q$name\E(?:p[0-9]+)?\z};
+        }
+        closedir($fds);
+    }
+    closedir($proc);
+    return undef;
+}
+
+# A leftover mapping keeps using the file it opened, even if a rollback on
+# another node has replaced it. Like the LVM plugin's refresh on activation,
+# remove an existing mapping so the disk is mapped again, unless it is in use.
+sub moosefs_bdev_release_unused {
+    my ($scfg, $mfs_path) = @_;
+
+    return if !moosefs_bdev_is_active($scfg);
+    my $device = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0) or return;
+    # Keep the mapping if the file can't be checked. The mount may be unavailable.
+    return if !-e "$scfg->{path}$mfs_path";
+
+    # udev can open a device briefly, so give that time to finish.
+    for my $attempt (1 .. 5) {
+        return moosefs_bdev_unmap_verified($scfg, $mfs_path) if !defined(nbd_device_user($device));
+        Time::HiRes::usleep(200_000);
+    }
+}
+
 # Raw snapshots are separate MooseFS files, stored by snapshot and disk name.
 sub remove_disk_snapshots {
     my ($image_dir, $name) = @_;
@@ -842,6 +895,11 @@ sub activate_volume {
 
     return $class->SUPER::activate_volume($storeid, $scfg, $volname, $snapname) if !$scfg->{mfsbdev};
 
+    my ($vtype, $name, $vmid, undef, undef, undef, $format) = $class->parse_volname($volname);
+    if ($vtype eq 'images' && $format eq 'raw' && !defined($snapname)
+        && $name !~ /^vm-\d+-(?:state-|tpmstate)/) {
+        moosefs_bdev_release_unused($scfg, "/images/$vmid/$name");
+    }
     $class->map_volume($storeid, $scfg, $volname, $snapname) if $scfg->{mfsbdev};
 
     return 1;
