@@ -12,3 +12,5 @@ CLAUDE.md
 # Added by cargo
 
 /target
+
+/.mfsbdev-build/

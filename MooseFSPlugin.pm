@@ -12,6 +12,7 @@ use IO::Socket::UNIX;
 use File::Path;
 use File::Basename;
 use POSIX qw(strftime);
+use Socket qw(SOL_SOCKET SO_PEERCRED);
 
 use PVE::Storage::Plugin;
 use PVE::Tools qw(run_command);
@@ -57,11 +58,29 @@ sub moosefs_is_mounted {
     return undef;
 }
 
+use constant MFSBDEV => '/usr/libexec/pve-moosefs/mfsbdev';
+
+# An upgrade can leave the old daemon serving existing mappings. Apply the
+# shared-access default only after the packaged daemon owns the socket.
+sub moosefs_uses_packaged_bdev {
+    my ($scfg) = @_;
+
+    my $socket = IO::Socket::UNIX->new(Peer => $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock');
+    return 0 if !$socket;
+    my $credentials = getsockopt($socket, SOL_SOCKET, SO_PEERCRED);
+    return 0 if !defined($credentials);
+    my ($pid) = unpack('i', $credentials);
+    return 0 if $pid <= 0;
+    my $exe = readlink("/proc/$pid/exe") // '';
+    return $exe eq MFSBDEV || $exe eq MFSBDEV . ' (deleted)';
+}
+
 # Apply the same daemon selection to every mfsbdev operation.
 sub mfsbdev_command {
     my ($scfg, $operation, @args) = @_;
     my @socket = $scfg->{mfsnbdlink} ? ('-l', $scfg->{mfsnbdlink}) : ();
-    return ['/usr/sbin/mfsbdev', $operation, @socket, @args];
+    push @args, '-i' if $operation eq 'map' && moosefs_uses_packaged_bdev($scfg);
+    return [MFSBDEV, $operation, @socket, @args];
 }
 
 # A daemon is active only if we can connect to its configured socket.
@@ -161,7 +180,7 @@ sub moosefs_start_bdev {
     my @service = ('/usr/bin/systemd-run', '--quiet', '--collect',
         '--expand-environment=no', '--unit', $unit, '--property=Type=exec',
         '--description', "MooseFS NBD bridge ($socket)",
-        qq{--property=ExecStop=:/usr/sbin/mfsbdev stop -l "$stop_socket"});
+        qq{--property=ExecStop=:} . MFSBDEV . qq{ stop -l "$stop_socket"});
     ($cmd, my $credential) = moosefs_service_password(\@service, $cmd, $mfspassword, '-p', '');
 
     eval {

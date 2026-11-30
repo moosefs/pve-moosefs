@@ -38,7 +38,7 @@ This plugin enables native support for MooseFS as a storage backend in Proxmox V
 ### Option 1: Easy Install
 
 1. Upgrade to Proxmox 9.0
-2. Download and install the `.deb` package from the [Releases](../../releases) page.
+2. Download and install both `.deb` packages together from the [Releases](../../releases) page.
 
 ### Option 2: Manual Build
 
@@ -49,16 +49,33 @@ This plugin enables native support for MooseFS as a storage backend in Proxmox V
    git clone https://github.com/yourusername/pve-moosefs.git
    cd pve-moosefs
    ```
-3. Build the package:
+3. Build both packages:
 
    ```bash
    make
    ```
-4. Install it:
+4. Install them:
 
    ```bash
    dpkg -i *.deb
    ```
+
+### Building the packaged NBD bridge
+
+`make deb` builds the plugin and `pve-moosefs-mfsbdev` companion package.
+Build on Debian 13 with a C toolchain, Git, make, the Linux userspace headers
+and the usual Debian package tools, including Lintian. The bridge build fetches the pinned
+commit over SSH from the MooseFS source mirror. For an offline build, pass
+`MFSBDEV_SOURCE=/path/to/moosefs` with the pinned commit present in that
+checkout.
+
+Install both packages together. The packaged bridge is at
+`/usr/libexec/pve-moosefs/mfsbdev`. Existing daemons continue serving their
+current devices. Stop and drain a legacy bridge during maintenance so the
+next activation starts the packaged executable. Drain legacy bridges on each host before relying on slot reservations across multiple daemons. New mappings on that
+bridge use MooseFS shared-access mode for live migration. VM ownership
+and fencing remain with Proxmox.
+
 
 ## 🖥️ Mounting MooseFS Storage
 

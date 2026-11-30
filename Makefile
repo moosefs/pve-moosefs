@@ -13,15 +13,22 @@ export PERLDIR=${PREFIX}/share/perl5
 SOURCES=MooseFSPlugin.pm
 
 ARCH=all
-GITVERSION:=$(shell cat .git/refs/heads/main)
+MFSBDEV_COMMIT=a25a654ab90332d11e83c0366606e4c6791aa2e2
+MFSBDEV_REPO?=git@github.com:Zorlin/moosefs-mfsbdev-patches.git
+MFSBDEV_SOURCE?=
+MFSBDEV_ARCH:=$(shell dpkg --print-architecture)
+MFSBDEV_PACKAGE=pve-moosefs-mfsbdev
+MFSBDEV_DEB=${MFSBDEV_PACKAGE}_${VERSION}-${PKGREL}_${MFSBDEV_ARCH}.deb
+MFSBDEV_BUILD=${CURDIR}/.mfsbdev-build
+MFSBDEV_BINARY=${MFSBDEV_BUILD}/build/mfsclient/mfsbdev
 
 DEB=${PACKAGE}_${VERSION}-${PKGREL}_${ARCH}.deb
 
-all: ${DEB}
+all: deb
 
 .PHONY: dinstall
 dinstall: deb
-	dpkg -i ${DEB}
+	dpkg -i ${MFSBDEV_DEB} ${DEB}
 
 .PHONY: install
 install:
@@ -32,8 +39,9 @@ install:
 	install -d ${DESTDIR}${DATADIR}
 	install -m 0644 pve-moosefs.patch pve-moosefs-capacity.patch ${DESTDIR}${DATADIR}/
 
-.PHONY: deb ${DEB}
-deb ${DEB}:
+.PHONY: deb ${DEB} ${MFSBDEV_DEB}
+deb: ${DEB} ${MFSBDEV_DEB}
+${DEB}:
 	rm -rf debian
 	mkdir debian
 	make DESTDIR=${CURDIR}/debian install
@@ -45,14 +53,36 @@ deb ${DEB}:
 	install -m 0755 postinst debian/DEBIAN/
 	install -m 0755 prerm debian/DEBIAN/
 	gzip -9 debian/${DOCDIR}/changelog.Debian
-	dpkg-deb --build debian
+	dpkg-deb --root-owner-group --build debian
 	mv debian.deb ${DEB}
 	rm -rf debian
 	lintian ${DEB}
 
+${MFSBDEV_BINARY}: Makefile
+	rm -rf "${MFSBDEV_BUILD}"
+	mkdir -p "${MFSBDEV_BUILD}/source" "${MFSBDEV_BUILD}/build"
+	if [ -n "${MFSBDEV_SOURCE}" ]; then \
+		git -C "${MFSBDEV_SOURCE}" archive --output="${MFSBDEV_BUILD}/source.tar" ${MFSBDEV_COMMIT}; \
+	else \
+		git init -q "${MFSBDEV_BUILD}/git" && \
+		git -C "${MFSBDEV_BUILD}/git" fetch --depth=1 "${MFSBDEV_REPO}" ${MFSBDEV_COMMIT} && \
+		git -C "${MFSBDEV_BUILD}/git" archive --output="${MFSBDEV_BUILD}/source.tar" ${MFSBDEV_COMMIT}; \
+	fi
+	tar -xf "${MFSBDEV_BUILD}/source.tar" -C "${MFSBDEV_BUILD}/source"
+	cd "${MFSBDEV_BUILD}/build" && ../source/configure --disable-all --enable-mfsbdev --disable-shared
+	$(MAKE) -C "${MFSBDEV_BUILD}/build"
+
+${MFSBDEV_DEB}: ${MFSBDEV_BINARY}
+	rm -rf "${MFSBDEV_BUILD}/package"
+	install -D -m 0755 "${MFSBDEV_BINARY}" "${MFSBDEV_BUILD}/package${PREFIX}/libexec/pve-moosefs/mfsbdev"
+	install -D -m 0644 "${MFSBDEV_BUILD}/source/COPYING" "${MFSBDEV_BUILD}/package${PREFIX}/share/doc/${MFSBDEV_PACKAGE}/copyright"
+	install -d "${MFSBDEV_BUILD}/package/DEBIAN"
+	sed -e s/@@VERSION@@/${VERSION}/ -e s/@@PKGRELEASE@@/${PKGREL}/ -e s/@@ARCH@@/${MFSBDEV_ARCH}/ < control.mfsbdev.in > "${MFSBDEV_BUILD}/package/DEBIAN/control"
+	dpkg-deb --root-owner-group --build "${MFSBDEV_BUILD}/package" "$@"
+
 .PHONY: clean
 clean:
-	rm -rf debian *.deb ${PACKAGE}-*.tar.gz dist *.1 *.tmp
+	rm -rf debian .mfsbdev-build *.deb ${PACKAGE}-*.tar.gz dist *.1 *.tmp
 	find . -name '*~' -exec rm {} ';'
 
 .PHONY: distclean
