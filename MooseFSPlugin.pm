@@ -1468,7 +1468,12 @@ sub status {
 sub check_connection {
     my ($class, $storeid, $scfg) = @_;
 
-    return PVE::Network::tcp_ping($scfg->{mfsmaster} // 'mfsmaster', $scfg->{mfsport} // 9421, 2);
+    my ($master, $port) = ($scfg->{mfsmaster} // 'mfsmaster', $scfg->{mfsport} // 9421);
+    return 1 if PVE::Network::tcp_ping($master, $port, 2);
+
+    # Without this, Proxmox only says that the storage is not online.
+    die "cannot connect to MooseFS master '$master' on port $port. Check that it is running, "
+        . "its name resolves, and this node can reach the port.\n";
 }
 
 sub activate_storage {

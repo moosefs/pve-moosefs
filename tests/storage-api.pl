@@ -72,6 +72,15 @@ ok($class->volume_snapshot_needs_fsfreeze(), 'container filesystems are frozen f
     ok($delete->(), 'deleting it again is not an error') or diag($@);
 }
 
+# If the master can't be reached, say which one and what to check.
+{
+    no warnings qw(redefine prototype);
+    local *PVE::Network::tcp_ping = sub { return $_[1] == 9421 };
+    ok($class->check_connection('test', { mfsmaster => 'm1' }), 'a reachable master is online');
+    ok(!eval { $class->check_connection('test', { mfsmaster => 'm1', mfsport => 9499 }) }, 'an unreachable master is not');
+    like($@, qr/cannot connect to MooseFS master 'm1' on port 9499/, 'the error names the master and port');
+}
+
 # New storage is shared unless the user says otherwise.
 my $check = sub {
     my ($create, %config) = @_;
