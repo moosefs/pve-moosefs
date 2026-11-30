@@ -553,6 +553,11 @@ sub free_image {
     return undef;
 }
 
+sub is_nbd_lock_conflict {
+    my ($message) = @_;
+    return $message =~ /MFS file [^\r\n]+ is locked \(likely mapped elsewhere\)/;
+}
+
 sub map_volume {
     my ($class, $storeid, $scfg, $volname, $snapname) = @_;
 
@@ -648,8 +653,14 @@ sub map_volume {
         my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $size_bytes);
 
         $map_output = '';
+        my $map_error = '';
         eval {
             run_command($map_cmd,
+                errfunc => sub {
+                    my ($line) = @_;
+                    $map_error .= "$line\n";
+                    print STDERR "$line\n";
+                },
                 outfunc => sub { $map_output .= shift; },
                 errmsg => 'mfsbdev map failed');
             $map_success = 1;
@@ -662,6 +673,11 @@ sub map_volume {
         if ($@) {
             my $error = $@;
             log_debug "Map attempt $attempt failed: $error";
+
+            if (is_nbd_lock_conflict("$map_error\n$map_output\n$error")) {
+                die "Cannot map '$storeid:$volname': MFS file $mfs_path is locked "
+                    . "(likely mapped elsewhere). Check the current mapping owner before retrying.\n";
+            }
 
             # FIX #54: Handle "link exists" error - another disk might be mapping simultaneously
             if ($error =~ /link exists/i && $attempt < $map_retries - 1) {
@@ -857,6 +873,7 @@ sub path {
 
     my $nbd = eval { $class->map_volume($storeid, $scfg, $volname, $snapname) };
     if ($@) {
+        die $@ if is_nbd_lock_conflict($@);
         log_debug "[path] map_volume error for $volname: $@";
         return $class->filesystem_path($scfg, $volname, $snapname);
     }
