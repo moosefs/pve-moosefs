@@ -572,6 +572,24 @@ sub alloc_image {
     return "$vmid/$name";
 }
 
+# Only let one process on this node change a disk's mapping at a time. mfsbdev
+# can map a file twice if a second request arrives while the first is starting.
+# A process can take this lock again while it already holds it.
+sub moosefs_bdev_lock {
+    my ($scfg, $mfs_path, $code) = @_;
+
+    my $name = ($scfg->{mfsnbdlink} || '/dev/mfs/nbdsock') . $mfs_path;
+    $name =~ s/[^a-zA-Z0-9.-]/_/g;
+    my ($safe) = $name =~ /\A([a-zA-Z0-9._-]+)\z/;
+
+    # Proxmox keeps its own storage locks here. Other users can't write to it.
+    my $lockdir = '/var/lock/pve-manager';
+    mkdir $lockdir;
+    my $result = PVE::Tools::lock_file("$lockdir/pve-moosefs-$safe", 60, $code);
+    die $@ if $@;
+    return $result;
+}
+
 sub moosefs_bdev_find_mapping {
     my ($scfg, $mfs_path) = @_;
 
@@ -604,6 +622,14 @@ sub moosefs_bdev_lookup_mapping {
 }
 
 sub moosefs_bdev_unmap_verified {
+    my ($scfg, $mfs_path) = @_;
+
+    return moosefs_bdev_lock($scfg, $mfs_path, sub {
+        return moosefs_bdev_unmap_locked($scfg, $mfs_path);
+    });
+}
+
+sub moosefs_bdev_unmap_locked {
     my ($scfg, $mfs_path) = @_;
 
     my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
@@ -866,14 +892,24 @@ sub map_volume {
         return scalar $class->filesystem_path($scfg, $volname, $snapname);
     }
 
+    return moosefs_bdev_lock($scfg, $mfs_path, sub {
+        return $class->map_volume_locked($storeid, $scfg, $volname, $snapname, $mfs_path);
+    });
+}
+
+sub map_volume_locked {
+    my ($class, $storeid, $scfg, $volname, $snapname, $mfs_path) = @_;
+
+    my $full_path = "$scfg->{path}$mfs_path";
+
     # Check if MooseFS bdev is active
     if (!moosefs_bdev_is_active($scfg)) {
         log_debug "MooseFS bdev is not active, activating it";
         moosefs_start_bdev($scfg);
     }
 
-    # Wait briefly for another operation that may be establishing the mapping.
-    if (my $nbd = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 1)) {
+    # The lock means no other process can be in the middle of mapping this disk.
+    if (my $nbd = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0)) {
         moosefs_bdev_grow_mapping($scfg, $mfs_path, $nbd);
         verify_nbd_geometry($full_path, $nbd);
         return $nbd;
@@ -986,9 +1022,14 @@ sub activate_volume {
 
     my ($vtype, $name, $vmid, undef, undef, undef, $format) = $class->parse_volname($volname);
     if ($vtype eq 'images' && $format eq 'raw' && $name !~ /^vm-\d+-(?:state-|tpmstate)/) {
-        moosefs_bdev_release_stale($scfg, "/images/$vmid/$name");
+        my $mfs_path = "/images/$vmid/$name";
+        moosefs_bdev_lock($scfg, $mfs_path, sub {
+            moosefs_bdev_release_stale($scfg, $mfs_path);
+            $class->map_volume($storeid, $scfg, $volname, $snapname, $hints);
+        });
+    } else {
+        $class->map_volume($storeid, $scfg, $volname, $snapname, $hints);
     }
-    $class->map_volume($storeid, $scfg, $volname, $snapname, $hints) if $scfg->{mfsbdev};
 
     return 1;
 }
@@ -1068,35 +1109,9 @@ sub path {
         return $class->filesystem_path($scfg, $volname, $snapname);
     }
 
-    # Use the plugin's own volume_size_info to lookup the size of the volume.
-    # If it's <= 8MiB (8388608 bytes), it's treated as an EFI/small disk, use direct filesystem_path.
-    # Call $class->volume_size_info, not SUPER, to use the plugin's own implementation.
-    # Provide a short timeout, e.g., 5 seconds.
-    my $size_in_bytes;
-    eval {
-        # $storeid is passed to path, $scfg is also available.
-        my $info_returned = $class->volume_size_info($scfg, $storeid, $volname, 5); # 5s timeout
-
-        if (defined $info_returned) {
-            if (ref($info_returned) eq 'HASH' && defined $info_returned->{size}) {
-                $size_in_bytes = $info_returned->{size};
-                log_debug "[path] Vol: $volname. Size from volume_size_info (hashref): $size_in_bytes bytes.";
-            } elsif (!ref($info_returned) && $info_returned =~ /^\d+$/) {
-                $size_in_bytes = $info_returned; # Treat as direct size if scalar numeric
-                log_debug "[path] Vol: $volname. Size from volume_size_info (scalar numeric): $size_in_bytes bytes.";
-            } else {
-                # Log if $info_returned is defined but not a HASH with 'size' or a plain number
-                log_debug "[path] Vol: $volname. volume_size_info returned an unexpected defined type: " . Dumper($info_returned);
-            }
-        } else {
-            log_debug "[path] Vol: $volname. volume_size_info returned undef.";
-        }
-    };
-    if ($@) {
-        die $@ if $@ =~ /^MooseFS NBD (?:geometry check|lookup) failed /;
-        log_debug "[path] Vol: $volname. Error calling/processing volume_size_info: $@. Proceeding without size check for small disk.";
-        # Fallthrough to NBD logic if size check fails, rather than assuming it's small.
-    }
+    # Disks of 8 MiB or less (such as EFI disks) use the file directly. Check the
+    # file's size, because an NBD device has no size while it's being remapped.
+    my $size_in_bytes = -s scalar($class->SUPER::filesystem_path($scfg, $volname, $snapname));
 
     if (defined($size_in_bytes) && $size_in_bytes <= 8 * 1024 * 1024) { # Compare bytes to bytes
         log_debug "[path] Vol: $volname ($size_in_bytes bytes) is small/EFI disk. Forcing filesystem_path.";
@@ -1179,9 +1194,13 @@ sub filesystem_path {
         moosefs_start_bdev($scfg);
     }
 
-    if (my $nbd = moosefs_bdev_lookup_mapping($scfg, $path, 0)) {
-        moosefs_bdev_grow_mapping($scfg, $path, $nbd);
-        verify_nbd_geometry("$scfg->{path}$path", $nbd);
+    my $nbd = moosefs_bdev_lock($scfg, $path, sub {
+        my $device = moosefs_bdev_lookup_mapping($scfg, $path, 0) or return undef;
+        moosefs_bdev_grow_mapping($scfg, $path, $device);
+        verify_nbd_geometry("$scfg->{path}$path", $device);
+        return $device;
+    });
+    if ($nbd) {
         log_debug "[fs-path] Found mapped device: $nbd";
         return wantarray ? ($nbd, $vmid, $vtype) : $nbd;
     }
