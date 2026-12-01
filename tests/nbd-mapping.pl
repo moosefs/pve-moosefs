@@ -104,6 +104,14 @@ my $finished = eval {
     ok($activate->(), 'current and not in use: activate it') or diag($@);
     is($id->(), $before, 'current and not in use: the mapping is kept');
 
+    # The kernel caches what it reads, but another node can change the same file.
+    $read->('if=' . $mapped->());
+    run_command("printf CHANGED1 | dd of=$file bs=4096 conv=notrunc,sync,fsync status=none");
+    is($read->('if=' . $mapped->()), 'REPLACED', 'changed elsewhere: the cache is out of date');
+    ok($activate->(), 'changed elsewhere: activate it') or diag($@);
+    is($id->(), $before, 'changed elsewhere: the mapping is kept');
+    is($read->('if=' . $mapped->()), 'CHANGED1', 'changed elsewhere: normal reads see the new data');
+
     # Something else may still be using it, such as a parallel clone.
     sysopen($busy, $mapped->(), O_RDONLY) or die $!;
     ok(!eval { $class->deactivate_volume($storeid, $scfg, "$vmid/vm-$vmid-disk-0.raw"); 1 },

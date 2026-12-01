@@ -722,7 +722,14 @@ sub moosefs_bdev_release_stale {
     die "cannot check which file $device is using for '$mfs_path', because an older mfsbdev "
         . "is still running. Stop the guests that use it, then restart mfsbdev.\n"
         if !defined($mapped_inode);
-    return if $mapped_inode == $inode;
+    if ($mapped_inode == $inode) {
+        # Another node may have written to this file since it was mapped here, so
+        # the kernel's cache for the device can be out of date. Clear it without
+        # disconnecting the device.
+        run_command(['/usr/sbin/blockdev', '--flushbufs', $device],
+            errmsg => "cannot clear the cache of $device for '$mfs_path'");
+        return;
+    }
 
     my $user = nbd_device_wait_unused($device);
     return moosefs_bdev_unmap_verified($scfg, $mfs_path) if !defined($user);
