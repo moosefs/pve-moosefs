@@ -172,7 +172,10 @@ sub moosefs_start_bdev {
     my $unit = $socket eq '/dev/mfs/nbdsock' ? 'pve-moosefs-bdev.service'
         : moosefs_service_name('pve-moosefs-bdev', $socket);
     my $cmd = mfsbdev_command($scfg, 'start', '-F', '-H', $mfsmaster,
-        '-S', $mfssubfolder || '/', '-o', 'mfsioretries=99999999');
+        '-S', $mfssubfolder || '/', '-o', 'mfsioretries=99999999',
+        # Otherwise the kernel fails all I/O after 30 minutes without an answer,
+        # and the VM doesn't recover when the network comes back.
+        '-o', 'mfsnbdtimeout=0');
     push @$cmd, '-P', $mfsport if defined($mfsport);
 
     # ExecStop is parsed as a unit command line. Quote the socket as one
