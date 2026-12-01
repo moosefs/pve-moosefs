@@ -575,14 +575,16 @@ sub alloc_image {
 sub moosefs_bdev_find_mapping {
     my ($scfg, $mfs_path) = @_;
 
-    my $device;
+    my ($device, $inode);
     run_command(mfsbdev_command($scfg, 'list'), outfunc => sub {
         my ($line) = @_;
         if ($line =~ m{^file:\s+\Q$mfs_path\E\s+;\s+device:\s+(/dev/nbd[0-9]+)\s+;}) {
             $device = $1;
+            # The file the mapping has open. Older daemons don't report it.
+            ($inode) = $line =~ m{;\s+inode:\s+([0-9]+)\s*$};
         }
     }, errmsg => "cannot verify NBD mapping for '$mfs_path'");
-    return $device;
+    return wantarray ? ($device, $inode) : $device;
 }
 
 sub moosefs_bdev_lookup_mapping {
@@ -664,22 +666,33 @@ sub nbd_device_user {
     return undef;
 }
 
-# A leftover mapping keeps using the file it opened, even if a rollback on
-# another node has replaced it. Like the LVM plugin's refresh on activation,
-# remove an existing mapping so the disk is mapped again, unless it is in use.
-sub moosefs_bdev_release_unused {
+# A mapping keeps using the file it opened, even if a rollback on another node
+# has replaced it. Remove the mapping if that happened, so the disk is mapped
+# again. Keep it otherwise: another process may be about to open the device.
+sub moosefs_bdev_release_stale {
     my ($scfg, $mfs_path) = @_;
 
     return if !moosefs_bdev_is_active($scfg);
-    my $device = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0) or return;
+    moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0) or return;
+    my ($device, $mapped_inode) = moosefs_bdev_find_mapping($scfg, $mfs_path);
+    return if !$device;
     # Keep the mapping if the file can't be checked. The mount may be unavailable.
-    return if !-e "$scfg->{path}$mfs_path";
+    my $inode = (stat("$scfg->{path}$mfs_path"))[1] or return;
+
+    die "cannot check which file $device is using for '$mfs_path', because an older mfsbdev "
+        . "is still running. Stop the guests that use it, then restart mfsbdev.\n"
+        if !defined($mapped_inode);
+    return if $mapped_inode == $inode;
 
     # udev can open a device briefly, so give that time to finish.
+    my $user;
     for my $attempt (1 .. 5) {
-        return moosefs_bdev_unmap_verified($scfg, $mfs_path) if !defined(nbd_device_user($device));
+        $user = nbd_device_user($device);
+        return moosefs_bdev_unmap_verified($scfg, $mfs_path) if !defined($user);
         Time::HiRes::usleep(200_000);
     }
+    die "$device is using an old copy of '$mfs_path', which has been replaced, and can't be "
+        . "mapped again because it's in use by $user. Stop whatever is using it first.\n";
 }
 
 # A disk can be deleted on another node while it is still mapped here. The
@@ -973,7 +986,7 @@ sub activate_volume {
 
     my ($vtype, $name, $vmid, undef, undef, undef, $format) = $class->parse_volname($volname);
     if ($vtype eq 'images' && $format eq 'raw' && $name !~ /^vm-\d+-(?:state-|tpmstate)/) {
-        moosefs_bdev_release_unused($scfg, "/images/$vmid/$name");
+        moosefs_bdev_release_stale($scfg, "/images/$vmid/$name");
     }
     $class->map_volume($storeid, $scfg, $volname, $snapname, $hints) if $scfg->{mfsbdev};
 

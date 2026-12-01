@@ -89,7 +89,20 @@ my $finished = eval {
     my $before = $id->();
     ok($activate->(), 'in use: activate it') or diag($@);
     is($id->(), $before, 'in use: the mapping is kept');
+
+    # If its file was replaced, refuse to use it, but don't take it away.
+    $recreate->('REPLACED');
+    ok(!$activate->(), 'in use and replaced: activation fails');
+    like($@, qr/in use by/, 'in use and replaced: the error says why');
+    is($id->(), $before, 'in use and replaced: the mapping is kept');
     close($busy);
+    ok($activate->(), 'replaced and no longer in use: activate it') or diag($@);
+    $check_io->('REPLACED', 'replaced and no longer in use');
+
+    # Another process may be about to open this device, so don't remap it.
+    $before = $id->();
+    ok($activate->(), 'current and not in use: activate it') or diag($@);
+    is($id->(), $before, 'current and not in use: the mapping is kept');
 
     PVE::Storage::deactivate_volumes($cfg, [$volid]);
     ok(!$mapped->(), 'deactivation removes the mapping');

@@ -13,7 +13,7 @@ export PERLDIR=${PREFIX}/share/perl5
 SOURCES=MooseFSPlugin.pm
 
 ARCH:=$(shell dpkg --print-architecture)
-MFSBDEV_COMMIT=45870424490c8f7bcb790797d781742be9dc5608
+MFSBDEV_COMMIT=e1656a2c9e37680c0cd4824b37a1ee6dc7aca834
 MFSBDEV_REPO?=https://github.com/Zorlin/moosefs-mfsbdev-patches.git
 MFSBDEV_SOURCE?=
 MFSBDEV_BUILD=${CURDIR}/.mfsbdev-build
