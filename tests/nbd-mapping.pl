@@ -104,6 +104,14 @@ my $finished = eval {
     ok($activate->(), 'current and not in use: activate it') or diag($@);
     is($id->(), $before, 'current and not in use: the mapping is kept');
 
+    # Something else may still be using it, such as a parallel clone.
+    sysopen($busy, $mapped->(), O_RDONLY) or die $!;
+    ok(!eval { $class->deactivate_volume($storeid, $scfg, "$vmid/vm-$vmid-disk-0.raw"); 1 },
+        'in use: deactivation fails');
+    like($@, qr/in use by/, 'in use: the error says why');
+    ok($mapped->(), 'in use: deactivation keeps the mapping');
+    close($busy);
+
     PVE::Storage::deactivate_volumes($cfg, [$volid]);
     ok(!$mapped->(), 'deactivation removes the mapping');
 

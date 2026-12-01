@@ -692,6 +692,20 @@ sub nbd_device_user {
     return undef;
 }
 
+# Wait up to a second for a device to stop being used, since udev can open it
+# briefly. Return what is still using it, or undef if nothing is.
+sub nbd_device_wait_unused {
+    my ($device) = @_;
+
+    my $user;
+    for my $attempt (1 .. 5) {
+        $user = nbd_device_user($device);
+        return undef if !defined($user);
+        Time::HiRes::usleep(200_000);
+    }
+    return $user;
+}
+
 # A mapping keeps using the file it opened, even if a rollback on another node
 # has replaced it. Remove the mapping if that happened, so the disk is mapped
 # again. Keep it otherwise: another process may be about to open the device.
@@ -710,13 +724,8 @@ sub moosefs_bdev_release_stale {
         if !defined($mapped_inode);
     return if $mapped_inode == $inode;
 
-    # udev can open a device briefly, so give that time to finish.
-    my $user;
-    for my $attempt (1 .. 5) {
-        $user = nbd_device_user($device);
-        return moosefs_bdev_unmap_verified($scfg, $mfs_path) if !defined($user);
-        Time::HiRes::usleep(200_000);
-    }
+    my $user = nbd_device_wait_unused($device);
+    return moosefs_bdev_unmap_verified($scfg, $mfs_path) if !defined($user);
     die "$device is using an old copy of '$mfs_path', which has been replaced, and can't be "
         . "mapped again because it's in use by $user. Stop whatever is using it first.\n";
 }
@@ -1047,7 +1056,17 @@ sub deactivate_volume {
         if $vtype ne 'images';
 
     if (!defined($snapname) && $format eq 'raw' && $name !~ /^vm-\d+-(?:state-|tpmstate)/) {
-        moosefs_bdev_unmap_verified($scfg, "/images/$vmid/$name");
+        my $mfs_path = "/images/$vmid/$name";
+        moosefs_bdev_lock($scfg, $mfs_path, sub {
+            # mfsbdev disconnects a device even if it's in use. Refuse instead, as LVM
+            # does. For example, a parallel clone may still be reading this disk.
+            return if !moosefs_bdev_is_active($scfg);
+            my $device = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0) or return;
+            my $user = nbd_device_wait_unused($device);
+            die "cannot deactivate '$storeid:$volname': $device is in use by $user\n"
+                if defined($user);
+            moosefs_bdev_unmap_verified($scfg, $mfs_path);
+        });
     }
 
     return 1;
