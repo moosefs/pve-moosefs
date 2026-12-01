@@ -27,11 +27,11 @@ for original in "$@"; do
     check "revert restores the exact original" 'run revert && cmp -s "$original" "$f"'
     check "second revert changes nothing" 'run revert && cmp -s "$original" "$f"'
 
-    # Files patched by earlier versions always have our dialog.
-    patch --force --silent --fuzz=0 --no-backup-if-mismatch "$f" "$here/pve-moosefs.patch" >/dev/null
-    check "the old dialog is there to remove" 'grep -q "PVE.storage.MooseFSInputPanel" "$f"'
-    check "a file patched by v0.1.11 is updated" 'run apply && cmp -s "$work/applied" "$f"'
-    check "without a stale-file warning" '! grep -qi warning "$work/out"'
+    # v0.1.11 and earlier added a dialog. If it's still there, say how to fix it.
+    echo "Ext.define('PVE.storage.MooseFSInputPanel', {});" >> "$f"
+    check "a leftover old dialog is reported" 'run apply; grep -q "reinstall pve-manager" "$work/out"'
+    check "with a leftover dialog, the dashboard fix is still added" 'grep -q moosefsCapacityEndpoints "$f"'
+    install -m 0644 "$original" "$f"; run apply
 
     # A UI file from another pve-manager, as left by older plugin versions.
     echo "00000000000000000000000000000000  usr/share/pve-manager/js/pvemanagerlib.js" > "$work/md5sums"
