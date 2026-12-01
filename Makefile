@@ -12,13 +12,10 @@ export PERLDIR=${PREFIX}/share/perl5
 
 SOURCES=MooseFSPlugin.pm
 
-ARCH=all
+ARCH:=$(shell dpkg --print-architecture)
 MFSBDEV_COMMIT=45870424490c8f7bcb790797d781742be9dc5608
 MFSBDEV_REPO?=https://github.com/Zorlin/moosefs-mfsbdev-patches.git
 MFSBDEV_SOURCE?=
-MFSBDEV_ARCH:=$(shell dpkg --print-architecture)
-MFSBDEV_PACKAGE=pve-moosefs-mfsbdev
-MFSBDEV_DEB=${MFSBDEV_PACKAGE}_${VERSION}-${PKGREL}_${MFSBDEV_ARCH}.deb
 MFSBDEV_BUILD=${CURDIR}/.mfsbdev-build
 MFSBDEV_BINARY=${MFSBDEV_BUILD}/build/mfsclient/mfsbdev
 
@@ -28,7 +25,7 @@ all: deb
 
 .PHONY: dinstall
 dinstall: deb
-	dpkg -i ${MFSBDEV_DEB} ${DEB}
+	dpkg -i ${DEB}
 
 .PHONY: install
 install:
@@ -40,12 +37,13 @@ install:
 	install -m 0644 pve-moosefs-capacity.patch pve-container-move.patch ${DESTDIR}${DATADIR}/
 	install -m 0755 pve-container-patch pve-ui-patch ${DESTDIR}${DATADIR}/
 
-.PHONY: deb ${DEB} ${MFSBDEV_DEB}
-deb: ${DEB} ${MFSBDEV_DEB}
-${DEB}:
+.PHONY: deb ${DEB}
+deb: ${DEB}
+${DEB}: ${MFSBDEV_BINARY}
 	rm -rf debian
 	mkdir debian
 	make DESTDIR=${CURDIR}/debian install
+	install -D -s -m 0755 "${MFSBDEV_BINARY}" debian${PREFIX}/libexec/pve-moosefs/mfsbdev
 	install -d -m 0755 debian/DEBIAN
 	sed -e s/@@VERSION@@/${VERSION}/ -e s/@@PKGRELEASE@@/${PKGREL}/ -e s/@@ARCH@@/${ARCH}/ <control.in >debian/DEBIAN/control
 	install -D -m 0644 copyright debian/${DOCDIR}/copyright
@@ -72,17 +70,6 @@ ${MFSBDEV_BINARY}: Makefile
 	tar -xf "${MFSBDEV_BUILD}/source.tar" -C "${MFSBDEV_BUILD}/source"
 	cd "${MFSBDEV_BUILD}/build" && ../source/configure --disable-all --enable-mfsbdev --disable-shared
 	$(MAKE) -C "${MFSBDEV_BUILD}/build"
-
-${MFSBDEV_DEB}: ${MFSBDEV_BINARY}
-	rm -rf "${MFSBDEV_BUILD}/package"
-	install -D -s -m 0755 "${MFSBDEV_BINARY}" "${MFSBDEV_BUILD}/package${PREFIX}/libexec/pve-moosefs/mfsbdev"
-	install -D -m 0644 copyright.mfsbdev "${MFSBDEV_BUILD}/package${PREFIX}/share/doc/${MFSBDEV_PACKAGE}/copyright"
-	sed -e s/@@VERSION@@/${VERSION}/ -e s/@@PKGRELEASE@@/${PKGREL}/ < changelog.mfsbdev.in | gzip -9n > "${MFSBDEV_BUILD}/package${PREFIX}/share/doc/${MFSBDEV_PACKAGE}/changelog.Debian.gz"
-	chmod 0644 "${MFSBDEV_BUILD}/package${PREFIX}/share/doc/${MFSBDEV_PACKAGE}/changelog.Debian.gz"
-	install -d "${MFSBDEV_BUILD}/package/DEBIAN"
-	sed -e s/@@VERSION@@/${VERSION}/ -e s/@@PKGRELEASE@@/${PKGREL}/ -e s/@@ARCH@@/${MFSBDEV_ARCH}/ < control.mfsbdev.in > "${MFSBDEV_BUILD}/package/DEBIAN/control"
-	dpkg-deb --root-owner-group --build "${MFSBDEV_BUILD}/package" "$@"
-	lintian "$@"
 
 # Syntax checks only. Needs no Proxmox files or test nodes.
 .PHONY: test
