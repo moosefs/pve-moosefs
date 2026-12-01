@@ -85,6 +85,20 @@ sub mfsbdev_command {
     return [MFSBDEV, $operation, @socket, @args];
 }
 
+# mfsbdev's default link name leaves out the subfolder, so the same disk path in
+# two subfolders gets the same link. Add the subfolder for storages that use one.
+sub moosefs_bdev_link_name {
+    my ($scfg, $mfs_path) = @_;
+
+    my $subfolder = $scfg->{mfssubfolder} // '';
+    $subfolder =~ s{\A/+|/+\z}{}g;
+    return undef if $subfolder eq '';
+
+    my ($master, $port) = ($scfg->{mfsmaster} // 'mfsmaster', $scfg->{mfsport} // '9421');
+    my $name = "${master}_${port}_/$subfolder$mfs_path";
+    return length($name) <= 255 ? $name : undef; # mfsbdev rejects longer names
+}
+
 # A daemon is active only if we can connect to its configured socket.
 sub moosefs_bdev_is_active {
     my ($scfg) = @_;
@@ -881,6 +895,8 @@ sub map_volume {
 
     for (my $attempt = 0; $attempt < $map_retries; $attempt++) {
         my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $size_bytes);
+        my $link = moosefs_bdev_link_name($scfg, $mfs_path);
+        push @$map_cmd, '-n', $link if defined($link);
 
         $map_output = '';
         my $map_error = '';
