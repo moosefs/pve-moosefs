@@ -90,6 +90,13 @@ test-api:
 	perl tests/storage-api.pl
 	perl tests/storage-password.pl
 
+# Creates, migrates, clones and destroys test guests, and backs one up to local.
+# make test-guests NBD=<NBD storage> FILE=<file storage> PEER=<other node> VMID=<first of 4 unused IDs>
+.PHONY: test-guests
+test-guests:
+	@test -n "${NBD}" && test -n "${FILE}" && test -n "${PEER}" && test -n "${VMID}" || { echo "usage: make test-guests NBD=<NBD storage> FILE=<file storage> PEER=<other node> VMID=<first unused ID>"; exit 1; }
+	tests/guest-lifecycle.sh "${NBD}" "${FILE}" "${PEER}" "${VMID}"
+
 # Creates and deletes a test disk. make test-nbd STORAGE=<NBD storage> VMID=<unused ID>
 .PHONY: test-nbd
 test-nbd:
