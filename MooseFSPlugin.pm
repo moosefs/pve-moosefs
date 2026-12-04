@@ -236,6 +236,7 @@ sub moosefs_start_bdev {
         qq{--property=ExecStop=:} . MFSBDEV . qq{ stop -l "$stop_socket"});
     ($cmd, my $credential) = moosefs_service_password(\@service, $cmd, $mfspassword, '-p', '');
 
+    my $started = time();
     eval {
         run_command([@service, '--', @$cmd], timeout => 10,
             errmsg => "cannot start mfsbdev service $unit");
@@ -256,8 +257,31 @@ sub moosefs_start_bdev {
         select(undef, undef, undef, 0.1);
     } while (time() < $deadline);
 
-    die $start_error if $start_error;
-    die "mfsbdev service $unit did not become ready for $socket; check its journal\n";
+    # mfsbdev only explains why it stopped in its log, such as a wrong password.
+    my $said = moosefs_service_log($unit, $started);
+    $said = length($said) ? "mfsbdev said: $said\n" : "check its journal\n";
+    die "$start_error$said" if $start_error;
+    die "mfsbdev service $unit did not become ready for $socket; $said";
+}
+
+# The last few different messages a service's own processes logged since a time.
+sub moosefs_service_log {
+    my ($unit, $since) = @_;
+
+    my @lines;
+    eval {
+        run_command(['/usr/bin/journalctl', '--quiet', '--no-pager', '--output=cat',
+            "_SYSTEMD_UNIT=$unit", '--since', "\@$since"], timeout => 5,
+            outfunc => sub {
+                my ($line) = @_;
+                # mfsbdev logs most messages twice, once with a level.
+                $line =~ s/^\[[a-z]+\]\s*//;
+                return if !length($line) || grep { $_ eq $line } @lines;
+                push @lines, $line;
+                shift @lines if @lines > 3;
+            });
+    };
+    return join('; ', @lines);
 }
 
 sub moosefs_stop_bdev {
