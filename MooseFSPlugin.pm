@@ -156,12 +156,46 @@ sub moosefs_service_password {
     return ($launch, $credential);
 }
 
+# storage.cfg can be read by the www-data group on every node. Like Proxmox's
+# own plugins, keep the password in a file only root can read.
+sub moosefs_password_file {
+    my ($storeid) = @_;
+
+    my ($safe) = $storeid =~ /\A([a-z][a-z0-9\-_.]*[a-z0-9])\z/i
+        or die "invalid storage ID '$storeid'\n";
+    return "/etc/pve/priv/storage/$safe.pw";
+}
+
+sub moosefs_password {
+    my ($storeid, $scfg) = @_;
+
+    if (defined($storeid)) {
+        my $file = moosefs_password_file($storeid);
+        return PVE::Tools::file_get_contents($file) if -e $file;
+    }
+    # Older versions kept it in storage.cfg.
+    return $scfg->{mfspassword};
+}
+
+# Save a password, or remove it if undef.
+sub moosefs_set_password {
+    my ($storeid, $password) = @_;
+
+    my $file = moosefs_password_file($storeid);
+    if (defined($password)) {
+        File::Path::make_path('/etc/pve/priv/storage');
+        PVE::Tools::file_set_contents($file, $password, 0600);
+    } elsif (!unlink($file) && !$!{ENOENT}) {
+        die "cannot remove MooseFS password file '$file': $!\n";
+    }
+}
+
 sub moosefs_start_bdev {
-    my ($scfg) = @_;
+    my ($scfg, $storeid) = @_;
 
     my $mfsmaster = $scfg->{mfsmaster} // 'mfsmaster';
 
-    my $mfspassword = $scfg->{mfspassword};
+    my $mfspassword = moosefs_password($storeid, $scfg);
 
     my $mfsport = $scfg->{mfsport};
 
@@ -237,7 +271,7 @@ sub moosefs_stop_bdev {
 # Mounting functions
 
 sub moosefs_mount {
-    my ($scfg) = @_;
+    my ($scfg, $storeid) = @_;
 
     my $master = $scfg->{mfsmaster} // 'mfsmaster';
     my $port = $scfg->{mfsport} // '9421';
@@ -253,7 +287,7 @@ sub moosefs_mount {
     push @$cmd, '-o', "mfssubfolder=$subfolder" if defined($subfolder);
     push @$cmd, $path;
     ($cmd, my $credential) = moosefs_service_password(
-        \@service, $cmd, $scfg->{mfspassword}, '-o', 'mfspassword=');
+        \@service, $cmd, moosefs_password($storeid, $scfg), '-o', 'mfspassword=');
 
     eval {
         run_command([@service, '--', @$cmd], timeout => 25,
@@ -306,6 +340,8 @@ sub plugindata {
         # Used by the storage dialog that Proxmox generates since API 17.
         meta => { 'display-name' => 'MooseFS' },
         'advanced-properties' => { mfsnbdlink => 1, mfspassword => 1, mfssubfolder => 1 },
+        # Proxmox passes these to the hooks below instead of saving them in storage.cfg.
+        'sensitive-properties' => { mfspassword => 1 },
         # The dialog can't tick this by default: it leaves out values that match
         # the default, and removes them on edit. check_config() sets it instead.
         'hidden-properties' => { shared => 1 },
@@ -351,7 +387,7 @@ sub properties {
             mfsnbdlink => 'NBD Socket',
         };
         $properties->{$_}->{title} = $titles->{$_} for keys %$titles;
-        # Only hides the value in the dialog. It is still kept in storage.cfg.
+        # Hides the value in the dialog. plugindata() keeps it out of storage.cfg.
         $properties->{mfspassword}->{sensitive} = 1;
     }
 
@@ -992,7 +1028,7 @@ sub map_volume_locked {
     # Check if MooseFS bdev is active
     if (!moosefs_bdev_is_active($scfg)) {
         log_debug "MooseFS bdev is not active, activating it";
-        moosefs_start_bdev($scfg);
+        moosefs_start_bdev($scfg, $storeid);
     }
 
     # The lock means no other process can be in the middle of mapping this disk.
@@ -1295,9 +1331,12 @@ sub filesystem_path {
 
     my $path = defined($vmid) ? "/images/$vmid/$name" : "/images/$name";
 
+    # Without a running bridge nothing is mapped, so this is the file. Starting the
+    # bridge here would find nothing more, and needs the storage ID for its password.
     if (!moosefs_bdev_is_active($scfg)) {
-        log_debug "MooseFS bdev not active, activating";
-        moosefs_start_bdev($scfg);
+        log_debug "[fs-path] MooseFS bdev not active, using $scfg->{path}$path";
+        my $file = "$scfg->{path}$path";
+        return wantarray ? ($file, $vmid, $vtype) : $file;
     }
 
     my $nbd = moosefs_bdev_lock($scfg, $path, sub {
@@ -1655,11 +1694,11 @@ sub activate_storage {
         die "unable to activate storage '$storeid' - " .
             "directory '$path' does not exist\n" if ! -d $path;
 
-        moosefs_mount($scfg);
+        moosefs_mount($scfg, $storeid);
     }
 
     if ($scfg->{mfsbdev} && !moosefs_bdev_is_active($scfg)) {
-        moosefs_start_bdev($scfg);
+        moosefs_start_bdev($scfg, $storeid);
     }
 
     $class->SUPER::activate_storage($storeid, $scfg, $cache);
@@ -1670,8 +1709,29 @@ sub activate_storage {
     }
 }
 
+sub on_add_hook {
+    my ($class, $storeid, $scfg, %sensitive) = @_;
+
+    moosefs_set_password($storeid, $sensitive{mfspassword}) if defined($sensitive{mfspassword});
+    return undef;
+}
+
+sub on_update_hook_full {
+    my ($class, $storeid, $scfg, $update, $delete, $sensitive) = @_;
+
+    # Only present if the password is set or deleted. Deleting it gives undef.
+    return undef if !exists($sensitive->{mfspassword});
+    moosefs_set_password($storeid, $sensitive->{mfspassword});
+    # Remove the copy older versions kept in storage.cfg. Proxmox saves $scfg.
+    delete $scfg->{mfspassword};
+    return undef;
+}
+
+# Also called if a new storage can't be activated.
 sub on_delete_hook {
     my ($class, $storeid, $scfg, $cache) = @_;
+
+    moosefs_set_password($storeid, undef);
 
     $cache->{mountdata} = PVE::ProcFSTools::parse_proc_mounts()
         if !$cache->{mountdata};

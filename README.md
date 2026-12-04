@@ -85,7 +85,11 @@ This command creates a custom storage named `moosefs-vm-storage` using the Moose
 #### Optional parameters:
 
 * `--mfsmaster <hostname>` — specify the MooseFS metadata server
-* `--mfspassword <password>` — use if your MooseFS export requires authentication
+* `--mfspassword <password>` — use if your MooseFS export requires authentication.
+  It's saved in `/etc/pve/priv/storage/<storage>.pw`, which only root can read,
+  not in `storage.cfg`. The NBD bridge doesn't read `/etc/mfs/mfsmount.cfg`, so set
+  it here even if that file has one. To move a password that an older version saved
+  in `storage.cfg`, set it again with `pvesm set`.
 * `--mfssubfolder <folder>` — mount a subfolder rather than the root of the MooseFS volume
 * `--mfsport <port>` — mount a MooseFS filesystem that uses a custom master port
 
