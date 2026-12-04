@@ -69,6 +69,8 @@ check "roll back" "pct rollback $ct snap1"
 check "start after rollback" "pct start $ct"
 check "rollback restored the data" "[ \"\$(ct_sum)\" = $sum ]"
 check "stop again" "pct stop $ct"
+# Proxmox won't move a volume with snapshots and delete the source.
+check "delete snapshot" "pct delsnapshot $ct snap1"
 check "move volume to $file" "pct move-volume $ct rootfs $file --delete 1"
 check "move volume back" "pct move-volume $ct rootfs $nbd --delete 1"
 check "start after moves" "pct start $ct"
