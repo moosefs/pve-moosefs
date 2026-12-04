@@ -945,11 +945,8 @@ sub map_volume_locked {
     if (!$nbd_loaded) {
         # Try to load the nbd module
         eval { run_command(['/usr/sbin/modprobe', 'nbd', 'max_part=16'], errmsg => 'Failed to load nbd module'); };
-        if ($@) {
-            log_debug "NBD kernel module not loaded and could not be loaded: $@";
-            # Fall back to regular path if NBD is not available
-            return scalar $class->SUPER::filesystem_path($scfg, $volname, $snapname);
-        }
+        # Never use the file instead: the storage is set to use NBD.
+        die "Cannot map '$storeid:$volname': cannot load the nbd kernel module: $@" if $@;
     }
 
     # FIX #54: Retry mapping with exponential backoff for "link exists" errors
@@ -1004,10 +1001,12 @@ sub map_volume_locked {
                     . "Free an NBD slot or increase the nbd module's nbds_max setting.\n";
             }
 
-            # If we've exhausted retries or hit a different error, fall back
+            # Fail rather than use the file. Another node may have this disk mapped,
+            # and the guest would quietly use a different path and cache.
             if ($attempt == $map_retries - 1) {
-                log_debug "Failed to map after $map_retries attempts, falling back to filesystem path";
-                return scalar $class->SUPER::filesystem_path($scfg, $volname, $snapname);
+                chomp(my $said = $map_error);
+                die "Cannot map '$storeid:$volname': $error"
+                    . (length($said) ? "mfsbdev said: $said\n" : '');
             }
         }
     }
@@ -1018,9 +1017,11 @@ sub map_volume_locked {
         return $nbd_path;
     }
 
-    # If we couldn't parse the output or no NBD device was found
+    # The output may have changed. Ask mfsbdev which device it used.
     log_debug "No NBD device found in output: $map_output";
-    return scalar $class->SUPER::filesystem_path($scfg, $volname, $snapname);
+    my $nbd = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 1);
+    return $nbd if $nbd;
+    die "Cannot map '$storeid:$volname': mfsbdev reported success, but the disk is not mapped\n";
 }
 
 sub activate_volume {
@@ -1146,12 +1147,12 @@ sub path {
 
     log_debug "[path] Vol: $volname. Not a small/EFI disk based on size (or size check failed). Attempting MooseFS NBD lookup.";
 
+    # Never return the file if mapping fails: the storage is set to use NBD.
     my $nbd = eval { $class->map_volume($storeid, $scfg, $volname, $snapname) };
-    if ($@) {
-        die $@ if is_nbd_lock_conflict($@) || is_nbd_slot_exhaustion($@)
-            || $@ =~ /^MooseFS NBD (?:geometry check|lookup) failed /;
-        log_debug "[path] map_volume error for $volname: $@";
-        return $class->filesystem_path($scfg, $volname, $snapname);
+    if (my $error = $@) {
+        my $disk = defined($storeid) ? "$storeid:$volname" : $volname;
+        die $error if index($error, "'$disk'") >= 0;
+        die "Cannot map '$disk': $error";
     }
 
     if ($nbd && -b $nbd) {
