@@ -575,12 +575,20 @@ sub alloc_image {
 # Only let one process on this node change a disk's mapping at a time. mfsbdev
 # can map a file twice if a second request arrives while the first is starting.
 # A process can take this lock again while it already holds it.
-sub moosefs_bdev_lock {
-    my ($scfg, $mfs_path, $code) = @_;
+# A file name for a disk on a storage's NBD bridge.
+sub moosefs_bdev_key {
+    my ($scfg, $mfs_path) = @_;
 
     my $name = ($scfg->{mfsnbdlink} || '/dev/mfs/nbdsock') . $mfs_path;
     $name =~ s/[^a-zA-Z0-9.-]/_/g;
     my ($safe) = $name =~ /\A([a-zA-Z0-9._-]+)\z/;
+    return $safe;
+}
+
+sub moosefs_bdev_lock {
+    my ($scfg, $mfs_path, $code) = @_;
+
+    my $safe = moosefs_bdev_key($scfg, $mfs_path);
 
     # Proxmox keeps its own storage locks here. Other users can't write to it.
     my $lockdir = '/var/lock/pve-manager';
@@ -588,6 +596,67 @@ sub moosefs_bdev_lock {
     my $result = PVE::Tools::lock_file("$lockdir/pve-moosefs-$safe", 60, $code);
     die $@ if $@;
     return $result;
+}
+
+# A process that gets a disk's device opens it a moment later, after the lock is
+# released. A parallel clone does this. Record that the process got the device,
+# so that deactivating the disk in the meantime doesn't take it away.
+use constant LEASE_SECONDS => 60;
+
+# Mappings don't survive a reboot, so neither do these.
+sub moosefs_bdev_lease_dir {
+    return '/run/pve-moosefs/leases';
+}
+
+# Tell a process from a later one with the same ID.
+sub process_start_time {
+    my ($pid) = @_;
+
+    my $stat = eval { PVE::Tools::file_read_firstline("/proc/$pid/stat") } // return undef;
+    # Field 22. The name in field 2 can contain spaces and parentheses.
+    my ($fields) = $stat =~ /\)\s+(.*)\z/ or return undef;
+    return (split(/\s+/, $fields))[19];
+}
+
+# Call with the disk's lock held, when handing out its device.
+sub moosefs_bdev_lease {
+    my ($scfg, $mfs_path) = @_;
+
+    eval {
+        my $dir = moosefs_bdev_lease_dir();
+        File::Path::make_path($dir, { mode => 0700 });
+        my $start = process_start_time($$) // die "cannot read this process's start time\n";
+        # Remove old records, so they don't pile up for disks that stay mapped.
+        moosefs_bdev_lease_holder($scfg, $mfs_path);
+        my $file = "$dir/" . moosefs_bdev_key($scfg, $mfs_path) . ".$$";
+        PVE::Tools::file_set_contents($file, "$start\n");
+    };
+    warn "cannot record that process $$ uses '$mfs_path': $@" if $@;
+}
+
+# Call with the disk's lock held. Return another live process that got the disk's
+# device in the last LEASE_SECONDS, or undef. Remove the other records.
+sub moosefs_bdev_lease_holder {
+    my ($scfg, $mfs_path) = @_;
+
+    my $dir = moosefs_bdev_lease_dir();
+    my $key = moosefs_bdev_key($scfg, $mfs_path);
+    opendir(my $leases, $dir) or return undef;
+    my $holder;
+    for my $entry (readdir($leases)) {
+        my ($pid) = $entry =~ /\A\Q$key\E\.([0-9]+)\z/ or next;
+        my $file = "$dir/$key.$pid";
+        my $start = eval { PVE::Tools::file_read_firstline($file) };
+        my $age = time() - ((stat($file))[9] // 0);
+        if ($pid != $$ && $age < LEASE_SECONDS && defined($start)
+            && (process_start_time($pid) // '') eq $start) {
+            $holder //= $pid;
+            next;
+        }
+        unlink($file);
+    }
+    closedir($leases);
+    return $holder;
 }
 
 sub moosefs_bdev_find_mapping {
@@ -909,7 +978,9 @@ sub map_volume {
     }
 
     return moosefs_bdev_lock($scfg, $mfs_path, sub {
-        return $class->map_volume_locked($storeid, $scfg, $volname, $snapname, $mfs_path);
+        my $nbd = $class->map_volume_locked($storeid, $scfg, $volname, $snapname, $mfs_path);
+        moosefs_bdev_lease($scfg, $mfs_path) if defined($nbd) && $nbd =~ m{\A/dev/nbd[0-9]+\z};
+        return $nbd;
     });
 }
 
@@ -1073,6 +1144,12 @@ sub deactivate_volume {
             my $user = nbd_device_wait_unused($device);
             die "cannot deactivate '$storeid:$volname': $device is in use by $user\n"
                 if defined($user);
+            # Something may have got the device but not opened it yet.
+            if (defined(my $pid = moosefs_bdev_lease_holder($scfg, $mfs_path))) {
+                die "cannot deactivate '$storeid:$volname': $device is about to be used by "
+                    . "process $pid, which asked for it less than " . LEASE_SECONDS
+                    . " seconds ago\n";
+            }
             moosefs_bdev_unmap_verified($scfg, $mfs_path);
         });
     }
@@ -1225,6 +1302,7 @@ sub filesystem_path {
         my $device = moosefs_bdev_lookup_mapping($scfg, $path, 0) or return undef;
         moosefs_bdev_grow_mapping($scfg, $path, $device);
         verify_nbd_geometry("$scfg->{path}$path", $device);
+        moosefs_bdev_lease($scfg, $path);
         return $device;
     });
     if ($nbd) {
