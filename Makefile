@@ -104,6 +104,7 @@ test-nbd:
 	perl -T tests/nbd-mapping.pl "${STORAGE}" "${VMID}"
 	perl -T tests/nbd-map-failure.pl "${STORAGE}" "${VMID}"
 	perl -T tests/nbd-lease.pl "${STORAGE}" "${VMID}"
+	perl -T tests/nbd-old-bridge.pl "${STORAGE}" "${VMID}"
 
 .PHONY: clean
 clean:
