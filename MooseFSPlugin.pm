@@ -1027,7 +1027,9 @@ sub map_volume_locked {
     my $map_success = 0;
 
     for (my $attempt = 0; $attempt < $map_retries; $attempt++) {
-        my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path, '-s', $size_bytes);
+        # Don't give mfsbdev a size: it then creates the file if it's missing, so the
+        # guest would get an empty disk. Without one, it uses the file's own size.
+        my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path);
         my $link = moosefs_bdev_link_name($scfg, $mfs_path);
         push @$map_cmd, '-n', $link if defined($link);
 
