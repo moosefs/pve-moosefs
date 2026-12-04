@@ -95,6 +95,7 @@ test-nbd:
 	@test -n "${STORAGE}" && test -n "${VMID}" || { echo "usage: make test-nbd STORAGE=<NBD storage> VMID=<unused ID>"; exit 1; }
 	perl -T tests/nbd-mapping.pl "${STORAGE}" "${VMID}"
 	perl -T tests/nbd-map-failure.pl "${STORAGE}" "${VMID}"
+	perl -T tests/nbd-lease.pl "${STORAGE}" "${VMID}"
 
 .PHONY: clean
 clean:
