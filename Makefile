@@ -88,6 +88,7 @@ test-patches:
 .PHONY: test-api
 test-api:
 	perl tests/storage-api.pl
+	perl tests/storage-password.pl
 
 # Creates and deletes a test disk. make test-nbd STORAGE=<NBD storage> VMID=<unused ID>
 .PHONY: test-nbd
