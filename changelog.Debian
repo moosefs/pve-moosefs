@@ -26,6 +26,7 @@ libpve-storage-custom-moosefs-perl (0.2.0-1) unstable; urgency=medium
   * Say why the NBD bridge failed to start, such as a missing password
   * Keep activating disks while the mfsbdev from an older version still
     serves them after an upgrade
+  * Refuse to delete a disk whose device is in use
   * Fail clearly on NBD lock conflicts and when NBD slots run out
   * Keep NBD disks waiting during long MooseFS outages
   * Report storage as offline when its master is unreachable

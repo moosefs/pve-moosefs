@@ -949,8 +949,17 @@ sub free_image {
     my $image_dir = "$mountpoint/images/$vmid";
     my $file = "$image_dir/$parsed_name";
 
+    my $mfs_path = "/images/$vmid/$parsed_name";
+    # mfsbdev disconnects a device even if it's in use. Refuse instead, as deactivation does.
+    my $unmapped = $scfg->{mfsbdev} && moosefs_bdev_lock($scfg, $mfs_path, sub {
+        my $device = moosefs_bdev_is_active($scfg) && moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0);
+        my $user = $device ? nbd_device_wait_unused($device) : undef;
+        die "cannot delete '$storeid:$volname': $device is in use by $user\n" if defined($user);
+        return moosefs_bdev_unmap_locked($scfg, $mfs_path);
+    });
+
     my $result;
-    if ($scfg->{mfsbdev} && moosefs_bdev_unmap_verified($scfg, "/images/$vmid/$parsed_name")) {
+    if ($unmapped) {
         unlink($file) or die "cannot delete '$file' after unmap: $!\n" if -e $file;
     } else {
         $result = $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param);
