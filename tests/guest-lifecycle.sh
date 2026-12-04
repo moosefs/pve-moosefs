@@ -23,8 +23,12 @@ logs=$(mktemp -d)
 
 failed=0 count=0
 check() { count=$((count + 1)); if eval "$2" >"$logs/last" 2>&1; then echo "ok $count - $1"; else echo "not ok $count - $1"; sed "s/^/#   /" "$logs/last" | tail -5; failed=1; return 1; fi; }
+# Reach the other node as Proxmox does: plain ssh doesn't know the cluster's host keys.
+mapfile -t peer_ssh < <(perl -MPVE::SSHInfo -e \
+    'print map { "$_\n" } @{PVE::SSHInfo::ssh_info_to_command(PVE::SSHInfo::get_ssh_info($ARGV[0]))}' "$peer")
+"${peer_ssh[@]}" true || { echo "cannot reach $peer over ssh" >&2; exit 2; }
 # ssh joins its arguments into one command line, so quote each one.
-on_node() { local node=$1; shift; if [ "$node" = "$here" ]; then "$@"; else ssh -o BatchMode=yes "$node" "$(printf '%q ' "$@")"; fi; }
+on_node() { local node=$1; shift; if [ "$node" = "$here" ]; then "$@"; else "${peer_ssh[@]}" "$(printf '%q ' "$@")"; fi; }
 socket=$(pvesh get /storage/$nbd --output-format json | perl -MJSON -0e 'print decode_json(<STDIN>)->{mfsnbdlink} // "/dev/mfs/nbdsock"')
 mappings() { /usr/libexec/pve-moosefs/mfsbdev list -l "$socket" 2>/dev/null | grep -c "/images/$1/"; }
 ct_sum() { on_node "$(where $ct)" pct exec $ct -- sha256sum /root/data | cut -d' ' -f1; }
@@ -51,7 +55,8 @@ sum=$(ct_sum)
 check "snapshot while running" "pct snapshot $ct snap1"
 check "data unchanged after snapshot" "[ \"\$(ct_sum)\" = $sum ]"
 check "snapshot backup while running" "vzdump $ct --mode snapshot --storage local --compress zstd"
-check "backup has the data" "tar -I zstd -tf /var/lib/vz/dump/vzdump-lxc-$ct-*.tar.zst | grep -q '^./root/data\$'"
+# Not grep -q: with pipefail, tar's SIGPIPE would fail the check.
+check "backup has the data" "tar -I zstd -tf /var/lib/vz/dump/vzdump-lxc-$ct-*.tar.zst | grep -c '^./root/data\$'"
 check "grow while running" "pct resize $ct rootfs +1G"
 check "container sees the new size" "[ \"\$(pct exec $ct -- df -BG --output=size / | tail -1 | tr -dc 0-9)\" -ge 2 ]"
 check "restart migration to $peer" "pct migrate $ct $peer --restart"
