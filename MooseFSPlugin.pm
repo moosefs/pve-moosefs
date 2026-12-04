@@ -848,9 +848,15 @@ sub moosefs_bdev_release_stale {
     # Keep the mapping if the file can't be checked. The mount may be unavailable.
     my $inode = (stat("$scfg->{path}$mfs_path"))[1] or return;
 
-    die "cannot check which file $device is using for '$mfs_path', because an older mfsbdev "
-        . "is still running. Stop the guests that use it, then restart mfsbdev.\n"
-        if !defined($mapped_inode);
+    # An older mfsbdev, still running after an upgrade, doesn't say which file it
+    # has open. Map an unused disk again, so a replaced file is never served. A disk
+    # in use belongs to a guest running here, and a file can't be replaced (rolled
+    # back) while its guest runs, so keep it and clear its cache.
+    if (!defined($mapped_inode)) {
+        return moosefs_bdev_unmap_verified($scfg, $mfs_path)
+            if !defined(nbd_device_wait_unused($device));
+        $mapped_inode = $inode;
+    }
     if ($mapped_inode == $inode) {
         # Another node may have written to this file since it was mapped here, so
         # the kernel's cache for the device can be out of date. Clear it without
