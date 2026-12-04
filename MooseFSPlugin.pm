@@ -1004,7 +1004,7 @@ sub map_volume_locked {
 
     my $size_bytes = -s $full_path;
     if (!defined $size_bytes || $size_bytes <= 0) {
-        log_debug "Cannot determine size for volume $volname from file, size=$size_bytes";
+        log_debug "Cannot determine size for volume $volname from file, size=" . ($size_bytes // 'none');
         return undef;
     }
 
