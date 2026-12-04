@@ -56,9 +56,12 @@ my $finished = eval {
         or diag("path returned $path");
     like($@, qr/\Q$storeid:$volname\E/, 'mapping fails: the path error names the disk');
     ok(!$mapped->(), 'mapping fails: nothing is left mapped');
+    # mfsbdev creates a missing file when it is given a size.
+    ok(!-e "$dir/vm-$vmid-disk-0.raw", 'mapping fails: no empty disk is created');
     1;
 };
 my $error = $@;
+eval { $class->can('moosefs_bdev_unmap_verified')->($scfg, $mfs_path) };
 File::Path::remove_tree($dir);
 ok($finished, 'the test finished') or diag($error);
 done_testing();
