@@ -58,6 +58,11 @@ my $finished = eval {
     ok(!$mapped->(), 'mapping fails: nothing is left mapped');
     # mfsbdev creates a missing file when it is given a size.
     ok(!-e "$dir/vm-$vmid-disk-0.raw", 'mapping fails: no empty disk is created');
+
+    # A bridge that can't reach its master must say why, not just that it failed.
+    my $unreachable = { %$scfg, mfsport => 1, mfsnbdlink => "/run/pve-moosefs-test-$$.sock" };
+    ok(!eval { $class->can('moosefs_start_bdev')->($unreachable); 1 }, 'bridge fails: starting it fails');
+    like($@, qr/can't connect to master/, 'bridge fails: the error includes what mfsbdev said');
     1;
 };
 my $error = $@;
