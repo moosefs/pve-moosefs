@@ -72,6 +72,46 @@ ok($class->volume_snapshot_needs_fsfreeze(), 'container filesystems are frozen f
     ok($delete->(), 'deleting it again is not an error') or diag($@);
 }
 
+# A vzdump snapshot left by a failed cleanup must not block the next backup;
+# a leftover file under any other name may be someone's data and is kept.
+{
+    my @made;
+    no warnings 'redefine';
+    local *PVE::Storage::Custom::MooseFSPlugin::run_command = sub {
+        my ($cmd) = @_;
+        push @made, $cmd->[-1];
+        die "$cmd->[-1]: File exists\n" if -e $cmd->[-1];    # as mfsmakesnapshot
+        open(my $fh, '>', $cmd->[-1]) or die $!;
+        print $fh 'new';
+        close($fh);
+    };
+    my $snapshot = sub {
+        my ($snap) = @_;
+        my $file = "$scfg->{path}/images/100/snaps/$snap/vm-100-disk-8.raw";
+        File::Path::make_path("$scfg->{path}/images/100/snaps/$snap");
+        open(my $fh, '>', $file) or die $!;
+        print $fh 'stale';
+        close($fh);
+        @made = ();
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        my $ok = eval { $class->volume_snapshot($scfg, 'test', '100/vm-100-disk-8.raw', $snap); 1 };
+        open($fh, '<', $file) or die $!;
+        my $content = <$fh>;
+        close($fh);
+        return ($ok, $content, "@warnings");
+    };
+    my ($ok, $content, $warned) = $snapshot->('vzdump');
+    ok($ok, 'a stale vzdump snapshot does not block a new one') or diag($@);
+    is($content, 'new', 'it is replaced by the new snapshot');
+    like($warned, qr/stale vzdump snapshot/, 'and the replacement is logged');
+    ($ok, $content) = $snapshot->('keep');
+    ok(!$ok, 'a leftover file under another snapshot name is an error');
+    like($@, qr/already exists.*no snapshot 'keep'/, 'the error says what is wrong');
+    is($content, 'stale', 'that file is left alone');
+    is(scalar(@made), 0, 'and no snapshot is made over it');
+}
+
 # Activating a snapshot must fail if it doesn't exist.
 {
     my $activate = sub {
