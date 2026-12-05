@@ -112,6 +112,23 @@ my $finished = eval {
     is($id->(), $before, 'changed elsewhere: the mapping is kept');
     is($read->('if=' . $mapped->()), 'CHANGED1', 'changed elsewhere: normal reads see the new data');
 
+    # Some callers look up the path without activating the disk, such as
+    # destroying a VM. They must not get a device for a replaced file either.
+    my $path = sub { eval { scalar PVE::Storage::path($cfg, $volid) } };
+    for my $case (['same size', $size, 'LOOKUP01'], ['other size', 2 * $size, 'LOOKUP02']) {
+        my ($name, $new_size, $data) = @$case;
+        $recreate->($data);
+        truncate($file, $new_size) or die $!;
+        my $device = $path->() or diag($@);
+        is($read->("if=$device", 'iflag=direct'), $data, "path, replaced at the $name: the device holds the current file");
+        is(-s $file, $new_size, "path, replaced at the $name: the file keeps its size");
+    }
+    sysopen($busy, $mapped->(), O_RDONLY) or die $!;
+    $recreate->('LOOKUP03');
+    ok(!$path->(), 'path, replaced and in use: the lookup fails');
+    like($@, qr/in use by/, 'path, replaced and in use: the error says why');
+    close($busy);
+
     # Something else may still be using it, such as a parallel clone.
     sysopen($busy, $mapped->(), O_RDONLY) or die $!;
     ok(!eval { $class->deactivate_volume($storeid, $scfg, "$vmid/vm-$vmid-disk-0.raw"); 1 },

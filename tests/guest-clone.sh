@@ -48,6 +48,14 @@ shares_most() {
 # The first 4 KiB of a disk start with an 8-byte marker.
 mark() { printf '%s' "${2-}" | dd of="$(pvesm path ${1-})" bs=4096 count=1 conv=sync,fsync oflag=direct iflag=fullblock status=none; }
 marker() { dd if="$(pvesm path ${1-})" bs=4096 count=1 iflag=direct status=none | head -c 8; }
+# The size a guest's config gives a disk must be its file's.
+size_ok() {
+    local kind=${1-} id=${2-} key=${3-} cfg file
+    cfg=$($kind config $id | sed -n "s/^$key: .*size=\([0-9.]*[KMGT]\{0,1\}\).*/\1/p")
+    file=$(stat -c %s "$(vol_file $(${kind}_vol $id $key))")
+    echo "the config says $cfg, the file is $file bytes"
+    [ -n "$cfg" ] && [ "$(perl -MPVE::JSONSchema -e 'print PVE::JSONSchema::parse_size($ARGV[0])' "$cfg")" = "$file" ]
+}
 ct_sum() { pct exec ${1-} -- sha256sum /root/data | cut -d' ' -f1; }
 # Run a command and keep what it printed for later checks.
 run() { "$@" >"$logs/out" 2>&1; local rc=$?; cat "$logs/out"; return $rc; }
@@ -76,9 +84,11 @@ check "writing the clone leaves the source alone" "mark $(qm_vol $c1 scsi0) CLON
 
 check "snapshot" "qm snapshot $vm s1"
 check "write after the snapshot" "mark $src CHANGED!"
+check "grow the disk after the snapshot" "qm resize $vm scsi0 +64M"
 check "full clone of the snapshot" "run qm clone $vm $c2 --snapname s1 --full 1 --name mfs-clone-c2"
 check "is made at once" "instant"
 check "has the snapshot's data" "[ \"\$(marker $(qm_vol $c2 scsi0))\" = ORIGINAL ]"
+check "its config has the snapshot's size" "size_ok qm $c2 scsi0"
 check "delete the snapshot" "qm delsnapshot $vm s1"
 
 check "full clone to another storage" "run qm clone $vm $c3 --full 1 --storage $other --name mfs-clone-c3"
@@ -114,12 +124,14 @@ check "start" "pct start $ct"
 check "write data" "pct exec $ct -- sh -c 'head -c 16M /dev/urandom > /root/data && sync'"
 sum=$(ct_sum $ct)
 check "snapshot while running" "pct snapshot $ct s1"
+check "grow it after the snapshot" "pct resize $ct rootfs +256M"
 # A snapshot of a mounted filesystem says it is in use (ext4 MMP), which made
 # mounting its copies wait over 40 seconds.
 check "full clone of the running container's snapshot, in 20s" "within 20 run pct clone $ct $ct2 --snapname s1 --full 1 --hostname mfs-clone-ct2"
 check "is made at once" "instant"
 check "starts in 20s" "within 20 pct start $ct2"
 check "has the data" "[ \"\$(ct_sum $ct2)\" = $sum ]"
+check "its config has the snapshot's size" "size_ok pct $ct2 rootfs"
 check "stop the clone" "pct stop $ct2"
 check "write after the snapshot" "pct exec $ct -- sh -c 'echo changed > /root/data && sync'"
 check "roll back to it" "pct rollback $ct s1"
