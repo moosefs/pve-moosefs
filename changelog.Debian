@@ -1,3 +1,11 @@
+libpve-storage-custom-moosefs-perl (0.3.2-1) unstable; urgency=medium
+
+  * Replace a leftover 'vzdump' snapshot file instead of failing every later
+    container backup with "File exists". Versions before 0.2.0 could leave one
+    when deleting a snapshot that had been written to failed
+
+ -- Benjamin Arntzen <zorlin@gmail.com>  Sun, 06 Dec 2026 03:17:27 +0800
+
 libpve-storage-custom-moosefs-perl (0.3.1-1) unstable; urgency=medium
 
   * Never return an NBD device for a disk's old file when looking up its path,
