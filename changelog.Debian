@@ -1,3 +1,12 @@
+libpve-storage-custom-moosefs-perl (0.3.1-1) unstable; urgency=medium
+
+  * Never return an NBD device for a disk's old file when looking up its path,
+    such as when destroying a VM or moving a disk after a rollback elsewhere
+  * Give a container's instant copy of an older snapshot the snapshot's size
+    in its config
+
+ -- Benjamin Arntzen <zorlin@gmail.com>  Sat, 05 Dec 2026 13:01:04 +0800
+
 libpve-storage-custom-moosefs-perl (0.3.0-1) unstable; urgency=medium
 
   * Make clones instant: a clone is a MooseFS copy that shares its source's
