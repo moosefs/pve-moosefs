@@ -21,6 +21,8 @@ for id in $ids; do [ "$(exists $id)" = 0 ] || { echo "VM ID $id is in use" >&2; 
 logs=$(mktemp -d)
 
 failed=0 count=0
+# within SECONDS COMMAND: run it, and fail if it takes longer.
+within() { local limit=$1 start=$SECONDS; shift; eval "$*" || return 1; echo "took $((SECONDS - start))s"; [ $((SECONDS - start)) -le "$limit" ]; }
 check() { count=$((count + 1)); if eval "$2" >"$logs/last" 2>&1; then echo "ok $count - $1"; else echo "not ok $count - $1"; sed "s/^/#   /" "$logs/last" | tail -5; failed=1; return 1; fi; }
 
 storage_path() { pvesh get /storage/$1 --output-format json | perl -MJSON -0e 'print decode_json(<STDIN>)->{path}'; }
@@ -112,11 +114,17 @@ check "start" "pct start $ct"
 check "write data" "pct exec $ct -- sh -c 'head -c 16M /dev/urandom > /root/data && sync'"
 sum=$(ct_sum $ct)
 check "snapshot while running" "pct snapshot $ct s1"
-check "full clone of the running container's snapshot" "run pct clone $ct $ct2 --snapname s1 --full 1 --hostname mfs-clone-ct2"
+# A snapshot of a mounted filesystem says it is in use (ext4 MMP), which made
+# mounting its copies wait over 40 seconds.
+check "full clone of the running container's snapshot, in 20s" "within 20 run pct clone $ct $ct2 --snapname s1 --full 1 --hostname mfs-clone-ct2"
 check "is made at once" "instant"
-check "starts" "pct start $ct2"
+check "starts in 20s" "within 20 pct start $ct2"
 check "has the data" "[ \"\$(ct_sum $ct2)\" = $sum ]"
 check "stop the clone" "pct stop $ct2"
+check "write after the snapshot" "pct exec $ct -- sh -c 'echo changed > /root/data && sync'"
+check "roll back to it" "pct rollback $ct s1"
+check "starts in 20s" "within 20 pct start $ct"
+check "has the data of the snapshot" "[ \"\$(ct_sum $ct)\" = $sum ]"
 check "delete the snapshot" "pct delsnapshot $ct s1"
 
 check "stop" "pct stop $ct"
