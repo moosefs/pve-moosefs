@@ -1,47 +1,94 @@
 --- pvemanagerlib.js
 +++ pvemanagerlib.patched.js
-@@ -34201,6 +34201,20 @@
+@@ -39254,6 +39254,59 @@
          var storagestat = me.down('#storage');
          var sp = Ext.state.Manager.getProvider();
  
-+        const moosefsCapacityEndpoints = new Map();
-+        Proxmox.Utils.API2Request({
-+            url: '/storage',
-+            params: { type: 'moosefs' },
-+            method: 'GET',
-+            success: ({ result }) => {
-+                for (const storage of result.data) {
-+                    const master = (storage.mfsmaster || 'mfsmaster').toLowerCase();
-+                    const port = Number(storage.mfsport || 9421);
-+                    moosefsCapacityEndpoints.set(storage.storage, JSON.stringify([master, port]));
-+                }
++        // pve-moosefs capacity: begin
++        // Storages on one MooseFS cluster share its space, so count each cluster
++        // once, by its largest storage: a subfolder with a quota reports only that.
++        const moosefsCapacity = {
++            endpoints: new Map(),
++            asked: new Set(),
++            loading: false,
++            load() {
++                this.loading = true;
++                Proxmox.Utils.API2Request({
++                    url: '/storage',
++                    params: { type: 'moosefs' },
++                    method: 'GET',
++                    success: ({ result }) => {
++                        this.endpoints = new Map();
++                        for (const storage of result.data) {
++                            const master = (storage.mfsmaster || 'mfsmaster').toLowerCase();
++                            const port = Number(storage.mfsport || 9421);
++                            this.endpoints.set(storage.storage, JSON.stringify([master, port]));
++                        }
++                        this.loading = false;
++                    },
++                    failure: () => {
++                        this.asked.clear();
++                        this.loading = false;
++                    },
++                });
 +            },
-+        });
++            // Keeps the largest storage of each cluster in largest. Returns false
++            // for storages of other types.
++            take(largest, data) {
++                if (data.plugintype !== 'moosefs') {
++                    return false;
++                }
++                let endpoint = this.endpoints.get(data.storage);
++                if (endpoint === undefined) {
++                    // Added after the list was fetched: count it alone until it's known.
++                    if (!this.loading && !this.asked.has(data.storage)) {
++                        this.asked.add(data.storage);
++                        this.load();
++                    }
++                    endpoint = JSON.stringify(['storage', data.storage]);
++                }
++                if (Number.isFinite(data.maxdisk) && data.maxdisk > 0 &&
++                    !(largest.get(endpoint)?.maxdisk >= data.maxdisk)) {
++                    largest.set(endpoint, data);
++                }
++                return true;
++            },
++        };
++        moosefsCapacity.load();
++        // pve-moosefs capacity: end
 +
          me.mon(PVE.data.ResourceStore, 'load', function (curstore, results) {
              me.suspendLayout = true;
  
-@@ -34211,6 +34225,7 @@
+@@ -39264,6 +39317,7 @@
  
              let used = 0,
                  total = 0;
-+            const countedMoosefsEndpoints = new Set();
++            const moosefsLargest = new Map();
              let countedStorage = {},
                  usableStorages = {};
              let storages = sp.get('dash-storages') || '';
-@@ -34268,6 +34283,15 @@
+@@ -39321,6 +39375,11 @@
                              break;
                          }
  
-+                        const endpoint = moosefsCapacityEndpoints.get(data.storage);
-+                        if (endpoint !== undefined) {
-+                            if (!Number.isFinite(data.maxdisk) || data.maxdisk <= 0 ||
-+                                countedMoosefsEndpoints.has(endpoint)) {
-+                                break;
-+                            }
-+                            countedMoosefsEndpoints.add(endpoint);
++                        if (moosefsCapacity.take(moosefsLargest, data)) {
++                            countedStorage[sid] = true;
++                            break;
 +                        }
 +
                          used += data.disk;
                          total += data.maxdisk;
                          countedStorage[sid] = true;
+@@ -39343,6 +39402,11 @@
+                 }
+             }
+ 
++            for (const data of moosefsLargest.values()) {
++                used += data.disk || 0;
++                total += data.maxdisk;
++            }
++
+             let text = Ext.String.format(gettext('of {0} CPU(s)'), maxcpu);
+             cpustat.updateValue(cpu / maxcpu, text);
+ 
