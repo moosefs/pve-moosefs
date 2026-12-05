@@ -69,6 +69,24 @@ my $finished = eval {
     ok($deactivate->(), 'once that process has exited: deactivation works') or diag($@);
     ok(!$mapped->(), 'and that removes the mapping');
 
+    # Proxmox commands get a disk's path, then do the work in a child task, which
+    # deactivates the disk when it's done, as "qm disk move --delete" does.
+    PVE::Storage::activate_volumes($cfg, ["$storeid:$volname"]);
+    ok(eval { $class->path($scfg, $volname, $storeid); 1 }, 'this process gets the path') or diag($@);
+    pipe(my $result_r, my $result_w) or die $!;
+    my $child = fork() // die "cannot fork: $!\n";
+    if (!$child) {
+        close($result_r);
+        print $result_w ($deactivate->() ? "ok\n" : "failed: $@");
+        close($result_w);
+        POSIX::_exit(0);
+    }
+    close($result_w);
+    my $said = <$result_r> // 'no answer';
+    waitpid($child, 0);
+    is($said, "ok\n", 'its own child task can deactivate it');
+    ok(!$mapped->(), 'and that removes the mapping');
+
     # Past the lease time, the process is no longer about to open it.
     ($pid, $stop) = $other_process->();
     my $leases = $class->can('moosefs_bdev_lease_dir')->();
