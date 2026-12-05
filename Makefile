@@ -107,6 +107,7 @@ test-guests:
 test-clone:
 	@test -n "${NBD}" && test -n "${OTHER}" && test -n "${VMID}" || { echo "usage: make test-clone NBD=<NBD storage> OTHER=<other MooseFS storage> VMID=<first of 10 unused IDs>"; exit 1; }
 	perl -T tests/clone.pl "${NBD}" "${OTHER}" "${VMID}"
+	perl -T tests/clone-mmp.pl "${NBD}" "${VMID}"
 	tests/guest-clone.sh "${NBD}" "${OTHER}" "${VMID}"
 
 # Creates and deletes a test disk. make test-nbd STORAGE=<NBD storage> VMID=<unused ID>

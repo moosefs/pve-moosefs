@@ -1607,6 +1607,8 @@ sub volume_snapshot_rollback {
     moosefs_bdev_unmap_verified($scfg, "/images/$vmid/$name") if $scfg->{mfsbdev};
     run_command(['/usr/bin/mfsmakesnapshot', '-o', $snapshot, "$image_dir/$name"],
         errmsg => 'An error occurred while restoring the snapshot');
+    # The guest is stopped, and a snapshot of it running says it is in use.
+    ext4_mmp_clear_copy("$image_dir/$name");
 
     return undef;
 }
@@ -1625,6 +1627,45 @@ sub moosefs_image_file {
     return "$mountpoint/images/$vmid/$name" if !defined($snap);
     ($snap) = $snap =~ /\A([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\z/ or die "invalid snapshot name\n";
     return "$mountpoint/images/$vmid/snaps/$snap/$name";
+}
+
+# Proxmox makes container filesystems with ext4's multi-mount protection (MMP). A
+# copy taken while one is mounted says it is in use, and mounting the copy waits
+# for twice the MMP interval, over 40 seconds. Call only on a copy that no one
+# can have mounted. Anything that isn't such a filesystem is left as it is, unread
+# past its superblock, so it keeps sharing its data with its source.
+use constant {
+    EXT4_SUPER_MAGIC => 0xEF53,
+    EXT4_FEATURE_INCOMPAT_MMP => 0x0100,
+    EXT4_MMP_MAGIC => 0x004D4D50,
+    EXT4_MMP_SEQ_CLEAN => 0xFF4D4D50,
+};
+
+sub ext4_mmp_in_use {
+    my ($file) = @_;
+
+    open(my $fh, '<:raw', $file) or die "cannot open '$file': $!\n";
+    my $super = '';
+    sysseek($fh, 1024, 0) && sysread($fh, $super, 1024) == 1024 or return 0;
+    my ($log_block_size) = unpack('V', substr($super, 24, 4));
+    my ($magic) = unpack('v', substr($super, 56, 2));
+    my ($incompat) = unpack('V', substr($super, 96, 4));
+    return 0 if $magic != EXT4_SUPER_MAGIC || !($incompat & EXT4_FEATURE_INCOMPAT_MMP);
+
+    my ($mmp_block) = unpack('Q<', substr($super, 360, 8));
+    return 0 if !$mmp_block || $log_block_size > 6;
+    my $mmp = '';
+    sysseek($fh, $mmp_block * (1024 << $log_block_size), 0) && sysread($fh, $mmp, 8) == 8 or return 0;
+    my ($mmp_magic, $sequence) = unpack('VV', $mmp);
+    return $mmp_magic == EXT4_MMP_MAGIC && $sequence != EXT4_MMP_SEQ_CLEAN;
+}
+
+sub ext4_mmp_clear_copy {
+    my ($file) = @_;
+
+    return if !ext4_mmp_in_use($file);
+    run_command(['/usr/sbin/tune2fs', '-f', '-E', 'clear_mmp', $file], outfunc => sub { },
+        errmsg => "cannot mark the filesystem in '$file' as not in use");
 }
 
 # Set ('set') or clear ('del') one of MooseFS's own file flags.
@@ -1685,6 +1726,7 @@ sub clone_image {
         moosefs_eattr('del', 'immutable', $target) if $isBase;
         moosefs_eattr('del', 'snapshot', $target);
         chmod(0666 & ~umask(), $target) or die "cannot set the mode of '$target': $!\n";
+        ext4_mmp_clear_copy($target);
     };
     if (my $error = $@) {
         eval { moosefs_eattr('del', 'immutable', $target) };
