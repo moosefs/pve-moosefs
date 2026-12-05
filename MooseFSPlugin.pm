@@ -696,21 +696,36 @@ sub moosefs_bdev_lease {
     warn "cannot record that process $$ uses '$mfs_path': $@" if $@;
 }
 
+# The processes this one descends from. Proxmox commands get a disk's path, then
+# do the work in a child task, which counts as the same user of the disk.
+sub process_ancestors {
+    my %ancestors;
+    my $pid = getppid();
+    while ($pid > 1 && !$ancestors{$pid}++) {
+        my $stat = eval { PVE::Tools::file_read_firstline("/proc/$pid/stat") } // last;
+        # Field 4. The name in field 2 can contain spaces and parentheses.
+        ($pid) = $stat =~ /\)\s+\S+\s+([0-9]+)/ or last;
+    }
+    return \%ancestors;
+}
+
 # Call with the disk's lock held. Return another live process that got the disk's
-# device in the last LEASE_SECONDS, or undef. Remove the other records.
+# device in the last LEASE_SECONDS, or undef. Remove the other records. This
+# process and its ancestors don't count.
 sub moosefs_bdev_lease_holder {
     my ($scfg, $mfs_path) = @_;
 
     my $dir = moosefs_bdev_lease_dir();
     my $key = moosefs_bdev_key($scfg, $mfs_path);
     opendir(my $leases, $dir) or return undef;
+    my $ancestors = process_ancestors();
     my $holder;
     for my $entry (readdir($leases)) {
         my ($pid) = $entry =~ /\A\Q$key\E\.([0-9]+)\z/ or next;
         my $file = "$dir/$key.$pid";
         my $start = eval { PVE::Tools::file_read_firstline($file) };
         my $age = time() - ((stat($file))[9] // 0);
-        if ($pid != $$ && $age < LEASE_SECONDS && defined($start)
+        if ($pid != $$ && !$ancestors->{$pid} && $age < LEASE_SECONDS && defined($start)
             && (process_start_time($pid) // '') eq $start) {
             $holder //= $pid;
             next;
