@@ -855,8 +855,11 @@ sub nbd_device_wait_unused {
 # A mapping keeps using the file it opened, even if a rollback on another node
 # has replaced it. Remove the mapping if that happened, so the disk is mapped
 # again. Keep it otherwise: another process may be about to open the device.
+# Looking up a path only needs the check: it must not return a device for the
+# old file, but has no reason to clear the cache or remap a disk that an older
+# mfsbdev serves, which activation already does.
 sub moosefs_bdev_release_stale {
-    my ($scfg, $mfs_path) = @_;
+    my ($scfg, $mfs_path, $lookup_only) = @_;
 
     return if !moosefs_bdev_is_active($scfg);
     moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0) or return;
@@ -870,11 +873,13 @@ sub moosefs_bdev_release_stale {
     # in use belongs to a guest running here, and a file can't be replaced (rolled
     # back) while its guest runs, so keep it and clear its cache.
     if (!defined($mapped_inode)) {
+        return if $lookup_only;
         return moosefs_bdev_unmap_verified($scfg, $mfs_path)
             if !defined(nbd_device_wait_unused($device));
         $mapped_inode = $inode;
     }
     if ($mapped_inode == $inode) {
+        return if $lookup_only;
         # Another node may have written to this file since it was mapped here, so
         # the kernel's cache for the device can be out of date. Clear it without
         # disconnecting the device.
@@ -1115,6 +1120,8 @@ sub map_volume_locked {
     }
 
     # The lock means no other process can be in the middle of mapping this disk.
+    # Never reuse, or grow, a mapping of a file that has since been replaced.
+    moosefs_bdev_release_stale($scfg, $mfs_path, 1);
     if (my $nbd = moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0)) {
         moosefs_bdev_grow_mapping($scfg, $mfs_path, $nbd);
         verify_nbd_geometry($full_path, $nbd);
@@ -1425,6 +1432,8 @@ sub filesystem_path {
     }
 
     my $nbd = moosefs_bdev_lock($scfg, $path, sub {
+        # Never return, or grow, a mapping of a file that has since been replaced.
+        moosefs_bdev_release_stale($scfg, $path, 1);
         my $device = moosefs_bdev_lookup_mapping($scfg, $path, 0) or return undef;
         moosefs_bdev_grow_mapping($scfg, $path, $device);
         verify_nbd_geometry("$scfg->{path}$path", $device);
