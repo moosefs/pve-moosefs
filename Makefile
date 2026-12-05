@@ -101,6 +101,14 @@ test-guests:
 	@test -n "${NBD}" && test -n "${FILE}" && test -n "${PEER}" && test -n "${VMID}" || { echo "usage: make test-guests NBD=<NBD storage> FILE=<file storage> PEER=<other node> VMID=<first unused ID>"; exit 1; }
 	tests/guest-lifecycle.sh "${NBD}" "${FILE}" "${PEER}" "${VMID}"
 
+# Clones disks, VMs and containers on the test storages; uses 10 IDs from VMID.
+# make test-clone NBD=<NBD storage> OTHER=<other MooseFS storage> VMID=<first of 10 unused IDs>
+.PHONY: test-clone
+test-clone:
+	@test -n "${NBD}" && test -n "${OTHER}" && test -n "${VMID}" || { echo "usage: make test-clone NBD=<NBD storage> OTHER=<other MooseFS storage> VMID=<first of 10 unused IDs>"; exit 1; }
+	perl -T tests/clone.pl "${NBD}" "${OTHER}" "${VMID}"
+	tests/guest-clone.sh "${NBD}" "${OTHER}" "${VMID}"
+
 # Creates and deletes a test disk. make test-nbd STORAGE=<NBD storage> VMID=<unused ID>
 .PHONY: test-nbd
 test-nbd:

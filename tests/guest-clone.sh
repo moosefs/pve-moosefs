@@ -33,6 +33,16 @@ pct_vol() { pct config ${1-} | sed -n "s/^${2-}: \([^,]*\).*/\1/p"; }
 # The MooseFS file behind a volume on the NBD storage.
 vol_file() { local vol=${1-}; echo "$nbd_path/images/${vol#*:}"; }
 chunk() { mfsfileinfo "$(vol_file ${1-})" | sed -n 's/.*chunk 0: \([0-9A-F]*\)_.*/\1/p' | head -1; }
+# Proxmox mounts a cloned container's disk to set its hostname, which rewrites a
+# few chunks. A copy made at once still shares most of them with its source.
+chunks() { mfsfileinfo "$(vol_file ${1-})" | sed -n 's/.*chunk \([0-9]*\): \([0-9A-F]*\)_.*/\1 \2/p' | sort; }
+shares_most() {
+    local total shared
+    total=$(chunks ${1-} | wc -l)
+    shared=$(comm -12 <(chunks ${1-}) <(chunks ${2-}) | wc -l)
+    echo "$shared of $total chunks shared"
+    [ "$total" -gt 0 ] && [ $((shared * 4)) -ge $((total * 3)) ]
+}
 # The first 4 KiB of a disk start with an 8-byte marker.
 mark() { printf '%s' "${2-}" | dd of="$(pvesm path ${1-})" bs=4096 count=1 conv=sync,fsync oflag=direct iflag=fullblock status=none; }
 marker() { dd if="$(pvesm path ${1-})" bs=4096 count=1 iflag=direct status=none | head -c 8; }
@@ -112,11 +122,11 @@ check "delete the snapshot" "pct delsnapshot $ct s1"
 check "stop" "pct stop $ct"
 check "full clone of a stopped container" "run pct clone $ct $ct3 --full 1 --hostname mfs-clone-ct3"
 check "is made at once" "instant"
-check "shares the source's data" "[ \"\$(chunk $(pct_vol $ct3 rootfs))\" = \"\$(chunk $(pct_vol $ct rootfs))\" ]"
+check "shares most of the source's data" "shares_most $(pct_vol $ct rootfs) $(pct_vol $ct3 rootfs)"
 
 check "make a template" "pct template $ct"
 check "clone the template (linked, the default)" "run pct clone $ct $ct4 --hostname mfs-clone-ct4"
-check "shares the template's data" "[ \"\$(chunk $(pct_vol $ct4 rootfs))\" = \"\$(chunk $(pct_vol $ct rootfs))\" ]"
+check "shares most of the template's data" "shares_most $(pct_vol $ct rootfs) $(pct_vol $ct4 rootfs)"
 check "delete the template" "pct destroy $ct --purge"
 check "the clone starts" "pct start $ct4"
 check "and has the data" "[ \"\$(ct_sum $ct4)\" = $sum ]"
