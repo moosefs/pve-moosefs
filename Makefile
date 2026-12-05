@@ -78,6 +78,7 @@ test:
 	for f in postinst prerm pve-container-patch pve-ui-patch; do sh -n "$$f" || exit 1; done
 
 # make test-patches LXC=/path/to/LXC.pm UI=/path/to/pvemanagerlib.js (unmodified files)
+# The dashboard capacity test needs node; without it, it is skipped and says so.
 .PHONY: test-patches
 test-patches:
 	@test -n "${LXC}" && test -n "${UI}" || { echo "usage: make test-patches LXC=<LXC.pm> UI=<pvemanagerlib.js>"; exit 1; }

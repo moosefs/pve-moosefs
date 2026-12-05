@@ -18,9 +18,14 @@ for original in "$@"; do
 
     check "apply succeeds" 'run apply'
     check "no warning on a matching file" '! grep -qi warning "$work/out"'
-    check "dashboard fix is present" 'grep -q moosefsCapacityEndpoints "$f"'
+    check "dashboard fix is present" 'grep -q "pve-moosefs capacity: begin" "$f"'
     check "our old dialog is not added" '! grep -q "PVE.storage.MooseFSInputPanel" "$f"'
     check "result is valid JavaScript" '! command -v node >/dev/null || node --check "$f"'
+    if command -v node >/dev/null; then
+        check "the dashboard counts each MooseFS cluster once" 'node "$here/tests/dashboard-capacity.js" "$f"'
+    else
+        echo "SKIP $name: dashboard capacity test (needs node)"
+    fi
     check "mode is kept" '[ "$(stat -c %a "$f")" = 644 ]'
     cp "$f" "$work/applied"
     check "second apply changes nothing" 'run apply && cmp -s "$work/applied" "$f"'
@@ -30,7 +35,7 @@ for original in "$@"; do
     # v0.1.11 and earlier added a dialog. If it's still there, say how to fix it.
     echo "Ext.define('PVE.storage.MooseFSInputPanel', {});" >> "$f"
     check "a leftover old dialog is reported" 'run apply; grep -q "reinstall pve-manager" "$work/out"'
-    check "with a leftover dialog, the dashboard fix is still added" 'grep -q moosefsCapacityEndpoints "$f"'
+    check "with a leftover dialog, the dashboard fix is still added" 'grep -q "pve-moosefs capacity: begin" "$f"'
     install -m 0644 "$original" "$f"; run apply
 
     # A UI file from another pve-manager, as left by older plugin versions.
@@ -43,7 +48,7 @@ for original in "$@"; do
     sed -i 's/let countedStorage = {},/let countedStorages = {},/' "$f"; cp "$f" "$work/changed"
     check "a mismatch is an error" '! run apply'
     check "a mismatch warns" 'grep -qi "warning.*dashboard" "$work/out"'
-    check "a mismatch never adds part of the dashboard fix" '! grep -q moosefsCapacityEndpoints "$f"'
+    check "a mismatch never adds part of the dashboard fix" '! grep -q "pve-moosefs capacity: begin" "$f"'
     check "a mismatch can be reverted exactly" 'run revert && cmp -s "$work/changed" "$f"'
 
     check "no stray files" '[ "$(ls -A "$dir")" = pvemanagerlib.js ]'
