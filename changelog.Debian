@@ -1,3 +1,18 @@
+libpve-storage-custom-moosefs-perl (0.3.0-1) unstable; urgency=medium
+
+  * Make clones instant: a clone is a MooseFS copy that shares its source's
+    data until either is written, and never depends on its source
+  * Make full clones of VMs and containers within one MooseFS storage
+    instant too, by patching qemu-server and pve-container
+  * Protect a template's disks with MooseFS's immutable flag and map them
+    read-only
+  * Recognise template disks by name, and stop misreading linked qcow2 clones
+  * Keep the source disk from being left behind by "qm disk move --delete"
+  * Start containers cloned from, or rolled back to, a snapshot of a running
+    container without waiting over 40 seconds on ext4 multi-mount protection
+
+ -- Benjamin Arntzen <zorlin@gmail.com>  Sat, 05 Dec 2026 12:00:00 +0800
+
 libpve-storage-custom-moosefs-perl (0.2.0-1) unstable; urgency=medium
 
   * Ship mfsbdev in the same package, built from a pinned source

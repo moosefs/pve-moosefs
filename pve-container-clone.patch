@@ -1,0 +1,19 @@
+--- LXC.pm
++++ LXC.pm
+@@ -3511,6 +3511,16 @@
+     my ($mp, $vmid, $storage, $storage_cfg, $conf, $snapname, $bwlimit) = @_;
+ 
+     die "cannot copy volumes of type $mp->{type}\n" if $mp->{type} ne 'volume';
++
++    # pve-moosefs: instant copy within one MooseFS storage, when it can be done
++    if (my $instant_copy = PVE::Storage::Custom::MooseFSPlugin->can('instant_copy')) {
++        my $volid = $instant_copy->($storage_cfg, $mp->{volume}, $snapname, $storage, undef, $vmid);
++        if (defined($volid)) {
++            $mp->{size} = PVE::Storage::volume_size_info($storage_cfg, $mp->{volume});
++            print "copied $mp->{volume} at once on MooseFS: '$volid'\n";
++            return $volid;
++        }
++    }
+     File::Path::make_path("/var/lib/lxc/$vmid");
+     my $dest = "/var/lib/lxc/$vmid/.copy-volume-1";
+     my $src = "/var/lib/lxc/$vmid/.copy-volume-2";

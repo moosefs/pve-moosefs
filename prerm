@@ -8,7 +8,7 @@ DATADIR="/usr/share/libpve-storage-custom-moosefs-perl"
 # postinst applies its own changes.
 case "$1" in
     remove|upgrade|deconfigure)
-        for helper in pve-container-patch pve-ui-patch; do
+        for helper in pve-container-patch pve-ui-patch pve-clone-patch; do
             if [ -x "$DATADIR/$helper" ]; then
                 "$DATADIR/$helper" revert || true
             fi

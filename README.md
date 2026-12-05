@@ -9,7 +9,6 @@ This plugin enables native support for MooseFS as a storage backend in Proxmox V
 **This project is under active development but should still be considered beta.**
 
 > ⚠️ **Keep backups of your data**. Snapshots are unsafe and may result in data loss. Snapshot support is still under active development and will remain experimental until this warning is removed.
-> ⚠️⚠️⚠️ **There is currently a known snapshotting issue with pve-moosefs running in mfsbdev mode discovered 2025-10-04 - a fix is coming ASAP**, eta 1-3 days.
 
 ## 📷 Preview
 
@@ -24,10 +23,8 @@ This plugin enables native support for MooseFS as a storage backend in Proxmox V
 * Live VM migration across Proxmox hosts with MooseFS-backed storage
 * Clean unmounting when MooseFS storage is removed
 * MooseFS block device (`mfsbdev`) support for high performance
-* Instant snapshots and near instant rollbacks
-
-## 🚧 Planned Features
-* Instant cloning
+* Instant snapshots and rollbacks
+* Instant clones and templates, of any size
 
 ## 🚀 Installation & Usage
 
@@ -112,6 +109,26 @@ volume** for containers) to switch later; this copies the data. Don't point
 both storages at the same subfolder, or the same disk could be opened both as
 a file and through NBD. If you add another NBD storage with a different master
 or subfolder, give it its own `--mfsnbdlink`.
+
+### Snapshots, clones and templates
+
+MooseFS copies a file of any size at once: the copy shares the original's
+data until either is written. The plugin uses this for raw disks.
+
+* **Snapshots and rollbacks** take the same time for any disk size.
+* **Clones** of a VM or container on the same storage are made at once,
+  whether linked or full, from the current state or from a snapshot. A clone
+  is an ordinary, independent disk: deleting its source or template never
+  affects it.
+* **Templates** keep their disks read-only with MooseFS's own immutable flag.
+
+Full clones use small changes to qemu-server and pve-container, which the
+package applies and keeps in step with their upgrades. These copy the usual
+way, block by block:
+
+* clones and disk moves to another storage
+* a full clone of a running VM without a snapshot, which Proxmox copies live
+* EFI disks, TPM state and qcow2 or vmdk disks
 
 ## 🙏 Credits
 

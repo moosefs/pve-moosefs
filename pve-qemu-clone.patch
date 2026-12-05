@@ -1,0 +1,28 @@
+--- QemuServer.pm
++++ QemuServer.pm
+@@ -8083,9 +8083,25 @@
+     print "$src_drivename " if $src_drivename;
+     print "($drive->{file})\n";
+ 
++    # pve-moosefs: instant copy within one MooseFS storage, when it can be done
++    my $instant_copy =
++        $full && !$use_drive_mirror
++        ? PVE::Storage::Custom::MooseFSPlugin->can('instant_copy')
++        : undef;
++
+     if (!$full) {
+         $newvolid = PVE::Storage::vdisk_clone($storecfg, $drive->{file}, $newvmid, $snapname);
+         push @$newvollist, $newvolid;
++    } elsif (
++        $instant_copy
++        && defined(
++            $newvolid = $instant_copy->(
++                $storecfg, $drive->{file}, $snapname, $storage, $format, $newvmid, $dst_drivename,
++            )
++        )
++    ) {
++        push @$newvollist, $newvolid;
++        print "copied at once on MooseFS: '$newvolid'\n";
+     } else {
+         my ($src_storeid) = PVE::Storage::parse_volume_id($drive->{file});
+         my $storeid = $storage || $src_storeid;
