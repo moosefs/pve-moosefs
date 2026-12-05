@@ -1554,6 +1554,19 @@ sub volume_snapshot {
     my $source = "$scfg->{path}/images/$vmid";
     my $snapdir = "$source/snaps/$snap";
     File::Path::make_path($snapdir);
+    if (-e "$snapdir/$name") {
+        # PVE records a snapshot in the guest config, under its lock, before
+        # asking for it, and refuses a name that is already there. So a file
+        # here belongs to no snapshot PVE knows of. Only vzdump uses the
+        # reserved name 'vzdump', for a temporary snapshot it would delete
+        # anyway; one left by a failed cleanup would block every backup.
+        die "MooseFS snapshot '$snapdir/$name' already exists, but the guest has no"
+            . " snapshot '$snap'. Move it away if it is not needed.\n"
+            if $snap ne 'vzdump';
+        warn "removing stale vzdump snapshot '$snapdir/$name'\n";
+        unlink("$snapdir/$name") or $!{ENOENT}
+            or die "cannot remove stale snapshot '$snapdir/$name': $!\n";
+    }
     run_command(['/usr/bin/mfsmakesnapshot', "$source/$name", "$snapdir/$name"],
         errmsg => 'An error occurred while making the snapshot');
 
