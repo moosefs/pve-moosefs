@@ -565,12 +565,14 @@ sub parse_volname {
         $volname = $2;
     }
 
-    if ($volname =~ m!^(\d+)/(.+)$!) {
+    # A linked qcow2 clone (<base vmid>/<base>/<vmid>/<name>) is left to PVE.
+    if ($volname =~ m!^(\d+)/([^/]+)$!) {
         my ($vmid, $name) = ($1, $2);
         my $format = 'raw';
         $format = 'qcow2' if $name =~ /\.qcow2$/;
         $format = 'vmdk'  if $name =~ /\.vmdk$/;
-        return ('images', $name, $vmid, undef, undef, undef, $format, $storeid);
+        my $is_base = $name =~ /^base-/ ? 1 : undef;
+        return ('images', $name, $vmid, undef, undef, $is_base, $format, $storeid);
     }
 
     elsif ($volname =~ m!^((vm|base)-(\d+)-\S+)$!) {
@@ -925,6 +927,21 @@ sub remove_disk_snapshots {
     rmdir($root);
 }
 
+# Unmap a disk before it's deleted or renamed. mfsbdev disconnects a device even
+# if it's in use, so refuse instead, as deactivation does. Returns true if the
+# disk was mapped.
+sub moosefs_bdev_release_unused {
+    my ($scfg, $mfs_path, $action) = @_;
+
+    return 0 if !$scfg->{mfsbdev};
+    return moosefs_bdev_lock($scfg, $mfs_path, sub {
+        my $device = moosefs_bdev_is_active($scfg) && moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0);
+        my $user = $device ? nbd_device_wait_unused($device) : undef;
+        die "cannot $action: $device is in use by $user\n" if defined($user);
+        return moosefs_bdev_unmap_locked($scfg, $mfs_path);
+    });
+}
+
 sub free_image {
     my ($class, $storeid, $scfg, $volname, $isBase, $format_param) = @_;
 
@@ -950,17 +967,15 @@ sub free_image {
     my $file = "$image_dir/$parsed_name";
 
     my $mfs_path = "/images/$vmid/$parsed_name";
-    # mfsbdev disconnects a device even if it's in use. Refuse instead, as deactivation does.
-    my $unmapped = $scfg->{mfsbdev} && moosefs_bdev_lock($scfg, $mfs_path, sub {
-        my $device = moosefs_bdev_is_active($scfg) && moosefs_bdev_lookup_mapping($scfg, $mfs_path, 0);
-        my $user = $device ? nbd_device_wait_unused($device) : undef;
-        die "cannot delete '$storeid:$volname': $device is in use by $user\n" if defined($user);
-        return moosefs_bdev_unmap_locked($scfg, $mfs_path);
-    });
+    my $unmapped = moosefs_bdev_release_unused($scfg, $mfs_path, "delete '$storeid:$volname'");
+
+    # A template's disk is protected. Lift that only once nothing uses it.
+    moosefs_eattr('del', 'immutable', $file) if $parsed_name =~ /^base-/ && -e $file;
 
     my $result;
-    if ($unmapped) {
-        unlink($file) or die "cannot delete '$file' after unmap: $!\n" if -e $file;
+    # PVE's own deletion would try chattr on a template's disk, which MooseFS doesn't support.
+    if ($unmapped || $parsed_name =~ /^base-/) {
+        unlink($file) or die "cannot delete '$file': $!\n" if -e $file;
     } else {
         $result = $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param);
     }
@@ -1026,6 +1041,16 @@ sub moosefs_bdev_grow_mapping {
     warn $@ if $@;
 }
 
+# mfsbdev serves a read-only mapping without telling the kernel, so writes only
+# fail with I/O errors. Set the kernel's flag for every mapping: it outlives the
+# mapping, so a device used for a template's disk would stay read-only.
+sub nbd_set_read_only {
+    my ($device, $read_only) = @_;
+
+    run_command(['/usr/sbin/blockdev', $read_only ? '--setro' : '--setrw', $device],
+        errmsg => "cannot make $device " . ($read_only ? 'read-only' : 'writable'));
+}
+
 sub map_volume {
     my ($class, $storeid, $scfg, $volname, $snapname, $hints) = @_;
 
@@ -1054,7 +1079,11 @@ sub map_volume {
 
     return moosefs_bdev_lock($scfg, $mfs_path, sub {
         my $nbd = $class->map_volume_locked($storeid, $scfg, $volname, $snapname, $mfs_path);
-        moosefs_bdev_lease($scfg, $mfs_path) if defined($nbd) && $nbd =~ m{\A/dev/nbd[0-9]+\z};
+        if (defined($nbd) && $nbd =~ m{\A(/dev/nbd[0-9]+)\z}) {
+            my $device = $1;
+            nbd_set_read_only($device, $mfs_path =~ m{/base-[^/]+\z} ? 1 : 0);
+            moosefs_bdev_lease($scfg, $mfs_path);
+        }
         return $nbd;
     });
 }
@@ -1105,6 +1134,8 @@ sub map_volume_locked {
         # Don't give mfsbdev a size: it then creates the file if it's missing, so the
         # guest would get an empty disk. Without one, it uses the file's own size.
         my $map_cmd = mfsbdev_command($scfg, 'map', '-f', $mfs_path);
+        # A template's disk is immutable, so it can only be opened read-only.
+        push @$map_cmd, '-r' if $mfs_path =~ m{/base-[^/]+\z};
         my $link = moosefs_bdev_link_name($scfg, $mfs_path);
         push @$map_cmd, '-n', $link if defined($link);
 
@@ -1563,6 +1594,114 @@ sub volume_snapshot_rollback {
         errmsg => 'An error occurred while restoring the snapshot');
 
     return undef;
+}
+
+# Templates and clones. mfsmakesnapshot copies a file of any size at once: the
+# copy shares the source's chunks until either is written. It only works within
+# one mount, so only within one storage.
+
+# The file of a disk, or of one of its snapshots.
+sub moosefs_image_file {
+    my ($scfg, $vmid, $name, $snap) = @_;
+
+    my ($mountpoint) = $scfg->{path} =~ m{\A(/.+)\z} or die "invalid MooseFS storage path\n";
+    ($vmid) = $vmid =~ /\A([0-9]+)\z/ or die "invalid MooseFS volume owner\n";
+    ($name) = $name =~ /\A([-\w.]+)\z/ or die "invalid MooseFS volume name\n";
+    return "$mountpoint/images/$vmid/$name" if !defined($snap);
+    ($snap) = $snap =~ /\A([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\z/ or die "invalid snapshot name\n";
+    return "$mountpoint/images/$vmid/snaps/$snap/$name";
+}
+
+# Set ('set') or clear ('del') one of MooseFS's own file flags.
+sub moosefs_eattr {
+    my ($op, $flag, $file) = @_;
+
+    run_command(["/usr/bin/mfs${op}eattr", '-f', $flag, $file], outfunc => sub { },
+        errmsg => "cannot change MooseFS flag '$flag' of '$file'");
+}
+
+# PVE protects a template's disk with chattr, which MooseFS doesn't support. Use
+# MooseFS's own immutable flag, which even root can't write through.
+sub create_base {
+    my ($class, $storeid, $scfg, $volname) = @_;
+
+    my ($vtype, $name, $vmid, undef, undef, $isBase, $format) = $class->parse_volname($volname);
+    return $class->SUPER::create_base($storeid, $scfg, $volname)
+        if $vtype ne 'images' || $format ne 'raw';
+    die "create_base not possible with base image\n" if $isBase;
+
+    (my $newname = $name) =~ s/^vm-/base-/;
+    die "cannot make a template disk of '$volname'\n" if $newname eq $name;
+    my $file = moosefs_image_file($scfg, $vmid, $name);
+    my $newfile = moosefs_image_file($scfg, $vmid, $newname);
+    die "file '$newfile' already exists\n" if -e $newfile;
+
+    # The bridge would keep serving the file under its old name.
+    moosefs_bdev_release_unused($scfg, "/images/$vmid/$name", "make a template of '$storeid:$volname'");
+    rename($file, $newfile) or die "rename '$file' to '$newfile' failed - $!\n";
+    chmod(0444, $newfile);
+    moosefs_eattr('set', 'immutable', $newfile);
+
+    return "$vmid/$newname";
+}
+
+# A clone is an independent disk, even of a template: deleting its source never
+# affects it. That also makes it a full clone, so instant_copy uses it.
+sub clone_image {
+    my ($class, $scfg, $storeid, $volname, $vmid, $snap) = @_;
+
+    my ($vtype, $name, $source_vmid, undef, undef, $isBase, $format) = $class->parse_volname($volname);
+    return $class->SUPER::clone_image($scfg, $storeid, $volname, $vmid, $snap)
+        if $vtype ne 'images' || $format ne 'raw';
+
+    my $source = moosefs_image_file($scfg, $source_vmid, $name, $snap);
+    die "cannot clone '$storeid:$volname'" . ($snap ? " at snapshot '$snap'" : '') . ": $source does not exist\n"
+        if !-f $source;
+
+    my $newname = $class->find_free_diskname($storeid, $scfg, $vmid, 'raw', 1);
+    my $target = moosefs_image_file($scfg, $vmid, $newname);
+    my $target_dir = File::Basename::dirname($target);
+    File::Path::make_path($target_dir);
+
+    run_command(['/usr/bin/mfsmakesnapshot', $source, $target],
+        errmsg => "cannot clone '$storeid:$volname'");
+    eval {
+        # The copy inherits the source's flags and mode, such as a template's.
+        moosefs_eattr('del', 'immutable', $target) if $isBase;
+        moosefs_eattr('del', 'snapshot', $target);
+        chmod(0666 & ~umask(), $target) or die "cannot set the mode of '$target': $!\n";
+    };
+    if (my $error = $@) {
+        eval { moosefs_eattr('del', 'immutable', $target) };
+        unlink($target);
+        rmdir($target_dir);
+        die $error;
+    }
+
+    return "$vmid/$newname";
+}
+
+# Used by the patched clone and copy code of qemu-server and pve-container: copy a
+# guest disk at once if it stays on the same MooseFS storage. Returns the new
+# volume ID, or undef to let PVE copy it the usual way.
+sub instant_copy {
+    my ($cfg, $volid, $snap, $target_storeid, $target_format, $vmid, $drivename) = @_;
+
+    my ($storeid, $volname) = PVE::Storage::parse_volume_id($volid, 1);
+    return undef if !defined($storeid);
+    return undef if defined($target_storeid) && $target_storeid ne $storeid;
+    return undef if defined($target_format) && $target_format ne 'raw';
+    # Their size and content are set separately when they're cloned.
+    return undef if defined($drivename) && $drivename =~ /^(?:efidisk|tpmstate)/;
+
+    my $scfg = PVE::Storage::storage_config($cfg, $storeid);
+    return undef if $scfg->{type} ne type();
+
+    my ($vtype, $name, undef, undef, undef, undef, $format) = __PACKAGE__->parse_volname($volname);
+    return undef if $vtype ne 'images' || $format ne 'raw';
+    return undef if $name =~ /^vm-\d+-(?:cloudinit|state-|tpmstate)/;
+
+    return PVE::Storage::vdisk_clone($cfg, $volid, $vmid, $snap);
 }
 
 sub volume_export {

@@ -11,6 +11,7 @@ use Fcntl qw(O_RDONLY O_WRONLY);
 use File::Path ();
 use Test::More;
 use PVE::Storage;
+use PVE::Storage::Common;
 use PVE::Tools qw(run_command);
 
 my $usage = "usage: $0 <NBD storage> <other MooseFS storage> <unused VM ID>\n";
@@ -39,9 +40,10 @@ is_deeply([@parsed[0, 1, 2, 5, 6]], ['images', "base-$vmid-disk-0.raw", $vmid, 1
 @parsed = $class->parse_volname("$vmid/vm-$vmid-disk-0.raw");
 ok(!$parsed[5], 'an ordinary disk is not a template disk');
 @parsed = $class->parse_volname("$vmid/base-$vmid-disk-0.qcow2/$clone_vmid/vm-$clone_vmid-disk-0.qcow2");
-is_deeply([@parsed[0 .. 4, 6]],
-    ['images', "vm-$clone_vmid-disk-0.qcow2", $clone_vmid, "base-$vmid-disk-0.qcow2", $vmid, 'qcow2'],
+is_deeply([@parsed[1 .. 4, 6]],
+    ["vm-$clone_vmid-disk-0.qcow2", $clone_vmid, "base-$vmid-disk-0.qcow2", $vmid, 'qcow2'],
     'a linked qcow2 clone names its template disk');
+ok(PVE::Storage::Common::is_guest_vtype($parsed[0]), 'and is a guest disk');
 
 my $file = sub { my ($volname) = @_; my ($id, $name) = $volname =~ m{\A(\d+)/([-\w.]+)\z}; return "$root/images/$id/$name" };
 my $write = sub {
@@ -145,6 +147,12 @@ my $finished = eval {
     is($flags->($file->($from_base)), '-', 'it is not protected');
     $write->($file->($from_base), 'MINE!!!!');
     is($read->($file->($from_base)), 'MINE!!!!', 'it can be written');
+    # The kernel keeps a device's read-only flag after it's unmapped.
+    $class->activate_volume($storeid, $scfg, $from_base);
+    my $reused = $device->("/images/$base_vmid/vm-$base_vmid-disk-0.raw");
+    is($reused, $base_device, "the template's device is used again");
+    is($read_only->($reused), 0, 'and is writable for an ordinary disk');
+    $class->deactivate_volume($storeid, $scfg, $from_base);
 
     ok(eval { $class->free_image($storeid, $scfg, $base, 1, 'raw'); 1 }, 'the template disk can be deleted')
         or diag($@);
