@@ -1,0 +1,126 @@
+#!/bin/bash
+# Clone, copy and template guests the way Proxmox does, and check which copies are
+# made at once on MooseFS (sharing the source's chunks) and that each has the
+# right data and stays independent of its source.
+# Run as root on a cluster node with the plugin installed:
+#   tests/guest-clone.sh <NBD storage> <other MooseFS storage> <first unused VM ID>
+# Uses the VM IDs <first> to <first>+9 on this node and destroys them at the end.
+set -uo pipefail
+[ $# -eq 3 ] || { echo "usage: $0 <NBD storage> <other MooseFS storage> <first unused VM ID>" >&2; exit 2; }
+nbd=$1 other=$2 first=$3
+vm=$first c1=$((first + 1)) c2=$((first + 2)) c3=$((first + 3)) c4=$((first + 4)) c5=$((first + 5))
+ct=$((first + 6)) ct2=$((first + 7)) ct3=$((first + 8)) ct4=$((first + 9))
+ids="$vm $c1 $c2 $c3 $c4 $c5 $ct $ct2 $ct3 $ct4"
+template=$(pvesm list local --content vztmpl | awk '/debian-13-standard.*amd64/ {print $1; exit}')
+[ -n "$template" ] || { echo "needs a Debian 13 container template on 'local'" >&2; exit 2; }
+exists() {
+    pvesh get /cluster/resources --type vm --output-format json | perl -MJSON -0e \
+        'print scalar grep { $_->{vmid} == $ARGV[0] } @{decode_json(<STDIN>)}' "$1"
+}
+for id in $ids; do [ "$(exists $id)" = 0 ] || { echo "VM ID $id is in use" >&2; exit 2; }; done
+logs=$(mktemp -d)
+
+failed=0 count=0
+check() { count=$((count + 1)); if eval "$2" >"$logs/last" 2>&1; then echo "ok $count - $1"; else echo "not ok $count - $1"; sed "s/^/#   /" "$logs/last" | tail -5; failed=1; return 1; fi; }
+
+storage_path() { pvesh get /storage/$1 --output-format json | perl -MJSON -0e 'print decode_json(<STDIN>)->{path}'; }
+nbd_path=$(storage_path $nbd)
+# A guest's disk, as a volume ID, from its config.
+# Helpers take missing arguments, so a failed step fails only its own checks:
+# with set -u, a missing one would end the script.
+qm_vol() { qm config ${1-} | sed -n "s/^${2-}: \([^,]*\).*/\1/p"; }
+pct_vol() { pct config ${1-} | sed -n "s/^${2-}: \([^,]*\).*/\1/p"; }
+# The MooseFS file behind a volume on the NBD storage.
+vol_file() { local vol=${1-}; echo "$nbd_path/images/${vol#*:}"; }
+chunk() { mfsfileinfo "$(vol_file ${1-})" | sed -n 's/.*chunk 0: \([0-9A-F]*\)_.*/\1/p' | head -1; }
+# The first 4 KiB of a disk start with an 8-byte marker.
+mark() { printf '%s' "${2-}" | dd of="$(pvesm path ${1-})" bs=4096 count=1 conv=sync,fsync oflag=direct iflag=fullblock status=none; }
+marker() { dd if="$(pvesm path ${1-})" bs=4096 count=1 iflag=direct status=none | head -c 8; }
+ct_sum() { pct exec ${1-} -- sha256sum /root/data | cut -d' ' -f1; }
+# Run a command and keep what it printed for later checks.
+run() { "$@" >"$logs/out" 2>&1; local rc=$?; cat "$logs/out"; return $rc; }
+instant() { grep -q "at once on MooseFS" "$logs/out"; }
+
+cleanup() {
+    for id in $ids; do
+        [ "$(exists $id)" = 0 ] && continue
+        qm stop $id >/dev/null 2>&1; pct stop $id >/dev/null 2>&1
+        qm destroy $id --purge >/dev/null 2>&1 || pct destroy $id --purge >/dev/null 2>&1
+    done
+    rm -rf "$logs"
+}
+trap cleanup EXIT
+
+echo "# VM $vm on $nbd"
+check "create" "qm create $vm --name mfs-clone-vm --memory 128 --scsi0 $nbd:1 --boot order=scsi0"
+src=$(qm_vol $vm scsi0)
+check "write a marker" "mark $src ORIGINAL && [ \"\$(marker $src)\" = ORIGINAL ]"
+
+check "full clone of a stopped VM" "run qm clone $vm $c1 --full 1 --name mfs-clone-c1"
+check "is made at once" "instant"
+check "shares the source's data" "[ \"\$(chunk $(qm_vol $c1 scsi0))\" = \"\$(chunk $src)\" ]"
+check "has the data" "[ \"\$(marker $(qm_vol $c1 scsi0))\" = ORIGINAL ]"
+check "writing the clone leaves the source alone" "mark $(qm_vol $c1 scsi0) CLONE-C1 && [ \"\$(marker $src)\" = ORIGINAL ]"
+
+check "snapshot" "qm snapshot $vm s1"
+check "write after the snapshot" "mark $src CHANGED!"
+check "full clone of the snapshot" "run qm clone $vm $c2 --snapname s1 --full 1 --name mfs-clone-c2"
+check "is made at once" "instant"
+check "has the snapshot's data" "[ \"\$(marker $(qm_vol $c2 scsi0))\" = ORIGINAL ]"
+check "delete the snapshot" "qm delsnapshot $vm s1"
+
+check "full clone to another storage" "run qm clone $vm $c3 --full 1 --storage $other --name mfs-clone-c3"
+check "is copied the usual way" "! instant"
+check "has the current data" "[ \"\$(marker $(qm_vol $c3 scsi0))\" = CHANGED! ]"
+
+check "start a VM" "qm start $c1"
+check "full clone of a running VM" "run qm clone $c1 $c4 --full 1 --name mfs-clone-c4"
+check "is mirrored live, as before" "! instant && grep -q 'mirror' $logs/out"
+check "has the data" "[ \"\$(marker $(qm_vol $c4 scsi0))\" = CLONE-C1 ]"
+check "stop it" "qm stop $c1"
+
+check "move a disk to another storage" "run qm disk move $c2 scsi0 $other --delete 1"
+check "is copied the usual way" "! instant"
+check "has the data" "[ \"\$(marker $(qm_vol $c2 scsi0))\" = ORIGINAL ]"
+
+check "make a template" "qm template $vm"
+base=$(qm_vol $vm scsi0)
+check "its disk is a template disk" "[[ $base == *base-$vm-disk-0* ]]"
+check "which MooseFS protects" "mfsgeteattr $(vol_file $base) | grep -q immutable"
+check "clone the template (linked, the default)" "run qm clone $vm $c5 --name mfs-clone-c5"
+check "is an ordinary disk of the clone" "[[ $(qm_vol $c5 scsi0) == $nbd:$c5/vm-$c5-disk-0.raw ]]"
+check "shares the template's data" "[ \"\$(chunk $(qm_vol $c5 scsi0))\" = \"\$(chunk $base)\" ]"
+check "has the data" "[ \"\$(marker $(qm_vol $c5 scsi0))\" = CHANGED! ]"
+check "can be written" "mark $(qm_vol $c5 scsi0) CLONE-C5 && [ \"\$(marker $(qm_vol $c5 scsi0))\" = CLONE-C5 ]"
+check "delete the template" "qm destroy $vm --purge"
+check "the clone is not affected" "[ \"\$(marker $(qm_vol $c5 scsi0))\" = CLONE-C5 ]"
+check "and starts" "qm start $c5 && qm stop $c5"
+
+echo "# container $ct on $nbd"
+check "create" "pct create $ct $template --hostname mfs-clone-ct --memory 256 --swap 0 --rootfs $nbd:2 --unprivileged 1"
+check "start" "pct start $ct"
+check "write data" "pct exec $ct -- sh -c 'head -c 16M /dev/urandom > /root/data && sync'"
+sum=$(ct_sum $ct)
+check "snapshot while running" "pct snapshot $ct s1"
+check "full clone of the running container's snapshot" "run pct clone $ct $ct2 --snapname s1 --full 1 --hostname mfs-clone-ct2"
+check "is made at once" "instant"
+check "starts" "pct start $ct2"
+check "has the data" "[ \"\$(ct_sum $ct2)\" = $sum ]"
+check "stop the clone" "pct stop $ct2"
+check "delete the snapshot" "pct delsnapshot $ct s1"
+
+check "stop" "pct stop $ct"
+check "full clone of a stopped container" "run pct clone $ct $ct3 --full 1 --hostname mfs-clone-ct3"
+check "is made at once" "instant"
+check "shares the source's data" "[ \"\$(chunk $(pct_vol $ct3 rootfs))\" = \"\$(chunk $(pct_vol $ct rootfs))\" ]"
+
+check "make a template" "pct template $ct"
+check "clone the template (linked, the default)" "run pct clone $ct $ct4 --hostname mfs-clone-ct4"
+check "shares the template's data" "[ \"\$(chunk $(pct_vol $ct4 rootfs))\" = \"\$(chunk $(pct_vol $ct rootfs))\" ]"
+check "delete the template" "pct destroy $ct --purge"
+check "the clone starts" "pct start $ct4"
+check "and has the data" "[ \"\$(ct_sum $ct4)\" = $sum ]"
+check "stop it" "pct stop $ct4"
+
+echo "1..$count"
+exit $failed
