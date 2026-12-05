@@ -4,19 +4,13 @@
 
 This plugin enables native support for MooseFS as a storage backend in Proxmox VE.
 
-## ⚠️ Disclaimer
-
-**This project is under active development but should still be considered beta.**
-
-> ⚠️ **Keep backups of your data**. Snapshots are unsafe and may result in data loss. Snapshot support is still under active development and will remain experimental until this warning is removed.
-
 ## 📷 Preview
 
 <img width="597" alt="image" src="https://github.com/user-attachments/assets/a3d13281-344e-4ec4-9ed8-7556582e5d5b" />
 
 ## ✨ Features
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Zorlin/pve-moosefs)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/moosefs/pve-moosefs)
 
 * Native MooseFS support in Proxmox VE
 * Support for MooseFS clusters with passwords and subfolders
@@ -143,103 +137,3 @@ way, block by block:
 * [mityarzn/pve-storage-custom-mpnetapp](https://github.com/mityarzn/pve-storage-custom-mpnetapp)
 * [ServeTheHome Forums](https://forums.servethehome.com/index.php?threads/custom-storage-plugins-for-proxmox.12558/)
 * Official Proxmox GlusterFS and CephFS storage plugins
-
-## Changelog
-
-### v0.1.11 - Major Reliability and Safety Release (2025-11-07)
-
-**Critical Fixes:**
-* **Fixed:** Multi-disk VMs can now hot-migrate successfully ([#54](https://github.com/moosefs/pve-moosefs/issues/54))
-  - Added intelligent retry logic with exponential backoff for NBD mapping
-  - Resolves "link exists" errors when migrating VMs with multiple disks
-  - Improved race condition handling during concurrent disk operations
-
-* **Fixed:** Windows VMs with TPM 2.0 now start correctly ([#51](https://github.com/moosefs/pve-moosefs/issues/51))
-  - Enhanced TPM state directory path resolution
-  - Automatic creation of TPM directories with proper permissions
-  - Ensures compatibility with Windows 11 TPM requirements
-
-* **Fixed:** LXC storage migration safety and data corruption ([#50](https://github.com/moosefs/pve-moosefs/issues/50))
-  - Graceful cleanup on allocation failures prevents orphaned resources
-  - Improved error handling prevents cascade failures during cleanup
-  - Snapshot operations now safely unmap NBD before execution
-
-* **Fixed:** LXC resize and creation with mfsbdev ([#52](https://github.com/moosefs/pve-moosefs/issues/52))
-  - Create image files before NBD mapping (mfsbdev requirement)
-  - Better error messages for NBD module and device availability
-  - Improved NBD device handling and LXC compatibility
-
-* **Fixed:** LXC snapshot backups with taint mode ([#48](https://github.com/moosefs/pve-moosefs/issues/48))
-  - Proper path untainting for vzdump compatibility
-  - Enhanced snapshot operation safety
-
-* **Fixed:** NBD daemon crashes during snapshot operations ([#53](https://github.com/moosefs/pve-moosefs/issues/53))
-  - Added `with_nbd_unmapped` wrapper for safe snapshot operations
-  - Prevents daemon crashes by unmapping before snapshots
-
-* **Fixed:** Helpful error messages when MooseFS master unreachable ([#38](https://github.com/moosefs/pve-moosefs/issues/38))
-  - Clearer diagnostics for connection issues
-
-**New Features:**
-* Multiple MooseFS cluster support via `mfsnbdlink` property
-* Rust-based patch generator tool for easier development
-* UI support for mfsnbdlink configuration
-
-**Reliability Enhancements:**
-* Graceful cleanup on allocation failures
-* Snapshot safety wrapper prevents daemon crashes
-* Improved NBD device collision detection
-* Better error handling for concurrent storage operations
-* Enhanced logging for troubleshooting
-
-**Known Issues:**
-* [#47](https://github.com/moosefs/pve-moosefs/issues/47): Post-migration mfsbdev state preservation under investigation
-
-**Note:** This release represents a major step toward production-grade reliability. As always, maintain backups and test in non-production environments first.
-
-### v0.1.10 - Critical bug fixes
-
-  * Improve mount detection, fix subfolder bug in bdev adapter
-  * Improve NBD handling
-  * Only allow "raw" image type in bdev mode
-  * Further NBD logic fixes and tuning
-  * Fix issue with free_image SUPER delegation
-  * Fix volume attributes/notes
-  * Switch to mfsrmsnapshot instead of rm for snapshots
-  * Add mfsport support
-  * Support optional password for mfsbdev
-
-### v0.1.7 - Critical Bug Fixes
-
-* Fixes rare but major crash condition for VMs and LXCs
-* Adds support for Proxmox VE 9.0
-
-### v0.1.5 - Bug Fixes
-
-* Improvements to LXC snapshot support
-* Reduced debugging log noise
-
-### v0.1.4 – Bug Fixes
-
-* Multiple small and defensive fixes
-* Improved support for LXC
-* Enhancements for live migration, unmapping, and cloning
-
-### v0.1.3 – New Features
-
-* Full support for MooseFS block device (`mfsbdev`)
-
-### v0.1.2 – Initial Block Device Support
-
-* Basic `mfsbdev` support added
-
-### v0.1.1 – Enhancements
-
-* GUI support for container storage
-* Allowed leading `/` in `mfssubfolder` paths
-
-### v0.1.0 – Initial Release
-
-* Core features implemented
-* MooseFS mount/unmount and shared storage setup
-* **Snapshots not functional in this version**
