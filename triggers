@@ -1,3 +1,5 @@
 interest-noawait /usr/share/perl5/PVE/API2/LXC.pm
+interest-noawait /usr/share/perl5/PVE/QemuServer.pm
+interest-noawait /usr/share/perl5/PVE/LXC.pm
 interest-noawait /usr/share/pve-manager/js/pvemanagerlib.js
 activate-noawait pve-api-updates

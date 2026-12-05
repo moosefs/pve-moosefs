@@ -35,7 +35,8 @@ install:
 	# Install the patch file
 	install -d ${DESTDIR}${DATADIR}
 	install -m 0644 pve-moosefs-capacity.patch pve-container-move.patch ${DESTDIR}${DATADIR}/
-	install -m 0755 pve-container-patch pve-ui-patch ${DESTDIR}${DATADIR}/
+	install -m 0644 pve-qemu-clone.patch pve-container-clone.patch ${DESTDIR}${DATADIR}/
+	install -m 0755 pve-container-patch pve-ui-patch pve-clone-patch ${DESTDIR}${DATADIR}/
 
 .PHONY: deb ${DEB}
 deb: ${DEB}
@@ -75,15 +76,17 @@ ${MFSBDEV_BINARY}: Makefile
 .PHONY: test
 test:
 	for f in tests/*.sh; do bash -n "$$f" || exit 1; done
-	for f in postinst prerm pve-container-patch pve-ui-patch; do sh -n "$$f" || exit 1; done
+	for f in postinst prerm pve-container-patch pve-ui-patch pve-clone-patch; do sh -n "$$f" || exit 1; done
 
-# make test-patches LXC=/path/to/LXC.pm UI=/path/to/pvemanagerlib.js (unmodified files)
+# make test-patches LXC=/path/to/API2/LXC.pm UI=/path/to/pvemanagerlib.js \
+#     QEMU=/path/to/QemuServer.pm PVE_LXC=/path/to/PVE/LXC.pm (unmodified files)
 # The dashboard capacity test needs node; without it, it is skipped and says so.
 .PHONY: test-patches
 test-patches:
-	@test -n "${LXC}" && test -n "${UI}" || { echo "usage: make test-patches LXC=<LXC.pm> UI=<pvemanagerlib.js>"; exit 1; }
+	@test -n "${LXC}" && test -n "${UI}" && test -n "${QEMU}" && test -n "${PVE_LXC}" || { echo "usage: make test-patches LXC=<API2/LXC.pm> UI=<pvemanagerlib.js> QEMU=<QemuServer.pm> PVE_LXC=<PVE/LXC.pm>"; exit 1; }
 	tests/pve-container-patch.sh "${LXC}"
 	tests/pve-ui-patch.sh "${UI}"
+	tests/pve-clone-patch.sh "${QEMU}" "${PVE_LXC}"
 
 # These test the installed plugin, not this checkout. Run them on a test node.
 .PHONY: test-api

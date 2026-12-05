@@ -12,6 +12,7 @@ case "$1" in
 
         "$DATADIR/pve-container-patch" apply || true
         "$DATADIR/pve-ui-patch" apply || true
+        "$DATADIR/pve-clone-patch" apply || true
         ;;
 esac
 

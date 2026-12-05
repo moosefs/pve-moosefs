@@ -1,0 +1,81 @@
+#!/bin/sh
+# Apply or revert the instant copy change in qemu-server's PVE/QemuServer.pm and
+# pve-container's PVE/LXC.pm. With it, full clones and copies of a guest disk that
+# stay on one MooseFS storage ask the plugin first, which copies it at once.
+# Without it they still work, but copy every block.
+#
+# Each file is changed only if it matches exactly, and on its own.
+#
+# Usage: pve-clone-patch apply|revert [QemuServer.pm [LXC.pm]]
+set -eu
+
+action=${1:-}
+qemu_target=${2:-/usr/share/perl5/PVE/QemuServer.pm}
+lxc_target=${3:-/usr/share/perl5/PVE/LXC.pm}
+dir=$(dirname "$0")
+status=0
+
+warn() {
+    echo "Warning: $1" >&2
+    if command -v logger >/dev/null 2>&1; then
+        logger -t pve-moosefs -p user.warning -- "$1" || true
+    fi
+}
+
+case "$action" in
+    apply) undo=--reverse; do= ;;
+    revert) undo=; do=--reverse ;;
+    *) echo "usage: $0 apply|revert [QemuServer.pm [LXC.pm]]" >&2; exit 2 ;;
+esac
+
+# change TARGET PATCH: bring one file to the requested state. Returns 1 if it can't.
+change() {
+    target=$1 patch_file=$2
+    [ -f "$target" ] || return 0
+
+    # Only accept an exact match. Options are deliberately unquoted.
+    fits() {
+        patch --dry-run --force --silent --fuzz=0 --reject-file=- $1 "$target" "$patch_file" >/dev/null 2>&1
+    }
+
+    # Already in the requested state if the opposite change would fit.
+    fits "$undo" && return 0
+
+    if ! fits "$do"; then
+        if [ "$action" = apply ]; then
+            warn "$target doesn't match the MooseFS instant copy change, so it was left unchanged. Clones and copies on MooseFS from it are copied the usual way, block by block, until the plugin is updated."
+        else
+            warn "could not remove the MooseFS instant copy change from $target. Reinstall the package it belongs to, to restore it."
+        fi
+        return 1
+    fi
+
+    tmp=$(mktemp "$(dirname "$target")/.$(basename "$target").XXXXXX")
+    cp -p "$target" "$tmp"
+    patch --force --silent --fuzz=0 --no-backup-if-mismatch --reject-file=- $do "$tmp" "$patch_file" >/dev/null
+
+    # Reject a change that breaks valid code. If the original doesn't compile
+    # either, the problem is elsewhere, such as a half-finished upgrade.
+    if perl -T -c "$target" >/dev/null 2>&1 && ! perl -T -c "$tmp" >/dev/null 2>&1; then
+        rm -f "$tmp"
+        warn "the MooseFS instant copy change would break $target, so the file was left unchanged ($action)."
+        return 1
+    fi
+
+    mv -f "$tmp" "$target"
+    echo "MooseFS instant copy: $action done for $target"
+}
+
+tmp=
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+change "$qemu_target" "$dir/pve-qemu-clone.patch" || status=1
+change "$lxc_target" "$dir/pve-container-clone.patch" || status=1
+
+# Let pve-manager reload the daemons that have the old code loaded.
+if [ -n "${DPKG_MAINTSCRIPT_PACKAGE:-}" ]; then
+    dpkg-trigger --no-await pve-api-updates || true
+fi
+
+exit $status
