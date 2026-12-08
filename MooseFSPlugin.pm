@@ -137,6 +137,19 @@ sub moosefs_service_name {
         : "$prefix-long-" . sha256_hex($path) . '.service';
 }
 
+sub moosefs_bdev_socket {
+    my ($scfg) = @_;
+    return $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
+}
+
+# The systemd unit that runs the bridge for a storage's socket.
+sub moosefs_bdev_unit {
+    my ($scfg) = @_;
+    my $socket = moosefs_bdev_socket($scfg);
+    return $socket eq '/dev/mfs/nbdsock' ? 'pve-moosefs-bdev.service'
+        : moosefs_service_name('pve-moosefs-bdev', $socket);
+}
+
 sub moosefs_service_password {
     my ($service, $cmd, $password, $option, $value_prefix) = @_;
     return ($cmd, undef) if !defined($password);
@@ -219,9 +232,8 @@ sub moosefs_start_bdev {
     if ($scfg->{mfsnbdlink}) {
         File::Path::make_path(dirname($scfg->{mfsnbdlink}), { mode => 0755 });
     }
-    my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
-    my $unit = $socket eq '/dev/mfs/nbdsock' ? 'pve-moosefs-bdev.service'
-        : moosefs_service_name('pve-moosefs-bdev', $socket);
+    my $socket = moosefs_bdev_socket($scfg);
+    my $unit = moosefs_bdev_unit($scfg);
     my $cmd = mfsbdev_command($scfg, 'start', '-F', '-H', $mfsmaster,
         '-S', $mfssubfolder || '/', '-o', 'mfsioretries=99999999',
         # Otherwise the kernel fails all I/O after 30 minutes without an answer,
