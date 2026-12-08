@@ -22,9 +22,12 @@ use PVE::ProcFSTools;
 
 use base qw(PVE::Storage::Plugin);
 
-# Logging function, called only when needed explicitly
+# The debug log is only written on nodes where this file exists.
+use constant DEBUG_SWITCH => '/etc/pve-moosefs/debug';
+
 sub log_debug {
     my ($msg) = @_;
+    return if !-e DEBUG_SWITCH;
     my $logfile = '/var/log/mfsplugindebug.log';
     my $timestamp = POSIX::strftime('%Y-%m-%d %H:%M:%S', localtime);
 
