@@ -93,6 +93,7 @@ test-patches:
 test-api:
 	perl tests/storage-api.pl
 	perl tests/storage-password.pl
+	perl -T tests/debug-log.pl
 
 # Creates, migrates, clones and destroys test guests, and backs one up to local.
 # make test-guests NBD=<NBD storage> FILE=<file storage> PEER=<other node> VMID=<first of 4 unused IDs>
