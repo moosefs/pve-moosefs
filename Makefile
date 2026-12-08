@@ -120,6 +120,13 @@ test-nbd:
 	perl -T tests/nbd-old-bridge.pl "${STORAGE}" "${VMID}"
 	perl -T tests/nbd-free.pl "${STORAGE}" "${VMID}"
 
+# Run on a node whose export entry lacks 'admin', which templates need.
+# make test-template-no-admin STORAGE=<MooseFS storage> VMID=<unused ID>
+.PHONY: test-template-no-admin
+test-template-no-admin:
+	@test -n "${STORAGE}" && test -n "${VMID}" || { echo "usage: make test-template-no-admin STORAGE=<MooseFS storage> VMID=<unused ID>"; exit 1; }
+	perl -T tests/template-no-admin.pl "${STORAGE}" "${VMID}"
+
 .PHONY: clean
 clean:
 	rm -rf debian .mfsbdev-build *.deb ${PACKAGE}-*.tar.gz dist *.1 *.tmp
