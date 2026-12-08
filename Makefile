@@ -129,6 +129,13 @@ test-template-no-admin:
 	@test -n "${STORAGE}" && test -n "${VMID}" || { echo "usage: make test-template-no-admin STORAGE=<MooseFS storage> VMID=<unused ID>"; exit 1; }
 	perl -T tests/template-no-admin.pl "${STORAGE}" "${VMID}"
 
+# Adds and removes test storages on this node, under an empty subfolder that exists.
+# make test-remove MASTER=<MooseFS master> SUBFOLDER=<empty subfolder> VMID=<unused ID>
+.PHONY: test-remove
+test-remove:
+	@test -n "${MASTER}" && test -n "${SUBFOLDER}" && test -n "${VMID}" || { echo "usage: make test-remove MASTER=<MooseFS master> SUBFOLDER=<empty subfolder> VMID=<unused ID>"; exit 1; }
+	tests/storage-remove.sh "${MASTER}" "${SUBFOLDER}" "${VMID}"
+
 .PHONY: clean
 clean:
 	rm -rf debian .mfsbdev-build *.deb ${PACKAGE}-*.tar.gz dist *.1 *.tmp
