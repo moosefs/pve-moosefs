@@ -1716,9 +1716,22 @@ sub create_base {
 
     # The bridge would keep serving the file under its old name.
     moosefs_bdev_release_unused($scfg, "/images/$vmid/$name", "make a template of '$storeid:$volname'");
+    my $mode = (stat($file))[2] & 07777;
     rename($file, $newfile) or die "rename '$file' to '$newfile' failed - $!\n";
-    chmod(0444, $newfile);
-    moosefs_eattr('set', 'immutable', $newfile);
+    eval {
+        chmod(0444, $newfile) or die "cannot make '$newfile' read-only - $!\n";
+        moosefs_eattr('set', 'immutable', $newfile);
+    };
+    if (my $error = $@) {
+        # The VM config still names the old disk, so put it back as it was.
+        chmod($mode, $newfile);
+        rename($newfile, $file)
+            or die "${error}cannot rename '$newfile' back to '$file' - $!\n";
+        chomp($error);
+        $error .= " (making a template needs 'admin' on the MooseFS export entry)"
+            if $error =~ /Operation not permitted/;
+        die "$error\n";
+    }
 
     return "$vmid/$newname";
 }
