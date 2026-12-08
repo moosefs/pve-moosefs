@@ -1,3 +1,16 @@
+libpve-storage-custom-moosefs-perl (0.3.3-1) unstable; urgency=medium
+
+  * Put a disk back as it was if making it a template fails, such as when the
+    export entry lacks 'admin', and say that templates need it
+  * Only write the debug log while /etc/pve-moosefs/debug exists, and rotate
+    it weekly
+  * Stop a storage's NBD bridge when the storage is removed, unless another
+    storage uses its socket or a disk is still mapped
+  * Wait for the mount to exit when a storage is removed, so it can be added
+    again at once
+
+ -- Benjamin Arntzen <zorlin@gmail.com>  Wed, 09 Dec 2026 00:53:55 +0800
+
 libpve-storage-custom-moosefs-perl (0.3.2-1) unstable; urgency=medium
 
   * Replace a leftover 'vzdump' snapshot file instead of failing every later

@@ -17,14 +17,18 @@ use Time::HiRes ();
 
 use PVE::Storage::Plugin;
 use PVE::Tools qw(run_command);
+use PVE::INotify;
 use PVE::Network;
 use PVE::ProcFSTools;
 
 use base qw(PVE::Storage::Plugin);
 
-# Logging function, called only when needed explicitly
+# The debug log is only written on nodes where this file exists.
+use constant DEBUG_SWITCH => '/etc/pve-moosefs/debug';
+
 sub log_debug {
     my ($msg) = @_;
+    return if !-e DEBUG_SWITCH;
     my $logfile = '/var/log/mfsplugindebug.log';
     my $timestamp = POSIX::strftime('%Y-%m-%d %H:%M:%S', localtime);
 
@@ -134,6 +138,19 @@ sub moosefs_service_name {
         : "$prefix-long-" . sha256_hex($path) . '.service';
 }
 
+sub moosefs_bdev_socket {
+    my ($scfg) = @_;
+    return $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
+}
+
+# The systemd unit that runs the bridge for a storage's socket.
+sub moosefs_bdev_unit {
+    my ($scfg) = @_;
+    my $socket = moosefs_bdev_socket($scfg);
+    return $socket eq '/dev/mfs/nbdsock' ? 'pve-moosefs-bdev.service'
+        : moosefs_service_name('pve-moosefs-bdev', $socket);
+}
+
 sub moosefs_service_password {
     my ($service, $cmd, $password, $option, $value_prefix) = @_;
     return ($cmd, undef) if !defined($password);
@@ -216,9 +233,8 @@ sub moosefs_start_bdev {
     if ($scfg->{mfsnbdlink}) {
         File::Path::make_path(dirname($scfg->{mfsnbdlink}), { mode => 0755 });
     }
-    my $socket = $scfg->{mfsnbdlink} || '/dev/mfs/nbdsock';
-    my $unit = $socket eq '/dev/mfs/nbdsock' ? 'pve-moosefs-bdev.service'
-        : moosefs_service_name('pve-moosefs-bdev', $socket);
+    my $socket = moosefs_bdev_socket($scfg);
+    my $unit = moosefs_bdev_unit($scfg);
     my $cmd = mfsbdev_command($scfg, 'start', '-F', '-H', $mfsmaster,
         '-S', $mfssubfolder || '/', '-o', 'mfsioretries=99999999',
         # Otherwise the kernel fails all I/O after 30 minutes without an answer,
@@ -284,12 +300,60 @@ sub moosefs_service_log {
     return join('; ', @lines);
 }
 
+# Wait until a transient unit has exited and systemd has dropped it, so a unit
+# of the same name can be started again.
+sub moosefs_wait_unit_gone {
+    my ($unit, $timeout) = @_;
+
+    my $deadline = Time::HiRes::time() + $timeout;
+    while (1) {
+        my $state = '';
+        eval {
+            run_command(['/usr/bin/systemctl', 'show', '--property=LoadState', '--value', $unit],
+                outfunc => sub { $state .= shift }, timeout => 5);
+        };
+        return 1 if $state eq 'not-found';
+        return 0 if Time::HiRes::time() >= $deadline;
+        Time::HiRes::sleep(0.1);
+    }
+}
+
+# Stop the bridge of a storage that is being removed from this node, unless
+# another storage here uses the same socket. A disk that is still mapped keeps
+# it running, so no guest loses its disk.
 sub moosefs_stop_bdev {
-    my ($scfg) = @_;
+    my ($storeid, $scfg) = @_;
 
-    my $cmd = mfsbdev_command($scfg, 'stop');
+    return if !moosefs_bdev_is_active($scfg);
+    my $socket = moosefs_bdev_socket($scfg);
 
-    run_command($cmd, errmsg => 'mfsbdev stop failed');
+    my $cfg = PVE::Storage::config();
+    my $node = PVE::INotify::nodename();
+    for my $id (sort keys %{$cfg->{ids}}) {
+        my $other = $cfg->{ids}->{$id};
+        next if $id eq $storeid || $other->{type} ne 'moosefs' || !$other->{mfsbdev};
+        next if $other->{nodes} && !$other->{nodes}->{$node};
+        return if moosefs_bdev_socket($other) eq $socket;
+    }
+
+    my @mapped;
+    run_command(mfsbdev_command($scfg, 'list'), outfunc => sub {
+        push @mapped, $1 if $_[0] =~ /^file:\s+(\S+)/;
+    }, errmsg => "cannot list the disks that the NBD bridge for '$socket' serves");
+    if (@mapped) {
+        warn "the NBD bridge for '$socket' still serves " . join(', ', @mapped)
+            . ", so it keeps running. Stop it with 'systemctl stop "
+            . moosefs_bdev_unit($scfg) . "' once nothing uses these disks.\n";
+        return;
+    }
+
+    my $unit = moosefs_bdev_unit($scfg);
+    run_command(['/usr/bin/systemctl', 'stop', $unit], errmsg => "cannot stop $unit");
+    # A bridge that an older version started without this unit.
+    run_command(mfsbdev_command($scfg, 'stop'), errmsg => 'mfsbdev stop failed')
+        if moosefs_bdev_is_active($scfg);
+    moosefs_wait_unit_gone($unit, 10)
+        or warn "the NBD bridge service $unit has not exited yet\n";
 }
 
 # Mounting functions
@@ -338,6 +402,12 @@ sub moosefs_unmount {
     if (moosefs_is_mounted($mfsmaster, $mfsport, $path, $mountdata, $scfg->{mfssubfolder})) {
         my $cmd = ['/bin/umount', $path];
         run_command($cmd, errmsg => 'umount error');
+        # mfsmount finishes on its own after the unmount. Don't kill it: it may
+        # still be writing data back. Until it exits, the storage can't be
+        # mounted again.
+        my $unit = moosefs_service_name('pve-moosefs-mount', $path);
+        moosefs_wait_unit_gone($unit, 30)
+            or warn "MooseFS mount service $unit has not exited yet\n";
     }
 }
 
@@ -1716,9 +1786,22 @@ sub create_base {
 
     # The bridge would keep serving the file under its old name.
     moosefs_bdev_release_unused($scfg, "/images/$vmid/$name", "make a template of '$storeid:$volname'");
+    my $mode = (stat($file))[2] & 07777;
     rename($file, $newfile) or die "rename '$file' to '$newfile' failed - $!\n";
-    chmod(0444, $newfile);
-    moosefs_eattr('set', 'immutable', $newfile);
+    eval {
+        chmod(0444, $newfile) or die "cannot make '$newfile' read-only - $!\n";
+        moosefs_eattr('set', 'immutable', $newfile);
+    };
+    if (my $error = $@) {
+        # The VM config still names the old disk, so put it back as it was.
+        chmod($mode, $newfile);
+        rename($newfile, $file)
+            or die "${error}cannot rename '$newfile' back to '$file' - $!\n";
+        chomp($error);
+        $error .= " (making a template needs 'admin' on the MooseFS export entry)"
+            if $error =~ /Operation not permitted/;
+        die "$error\n";
+    }
 
     return "$vmid/$newname";
 }
@@ -1989,6 +2072,11 @@ sub on_delete_hook {
     my ($class, $storeid, $scfg, $cache) = @_;
 
     moosefs_set_password($storeid, undef);
+
+    if ($scfg->{mfsbdev}) {
+        eval { moosefs_stop_bdev($storeid, $scfg) };
+        warn $@ if $@;
+    }
 
     $cache->{mountdata} = PVE::ProcFSTools::parse_proc_mounts()
         if !$cache->{mountdata};

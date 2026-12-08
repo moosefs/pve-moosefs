@@ -1,4 +1,4 @@
-VERSION=0.3.2
+VERSION=0.3.3
 PACKAGE=libpve-storage-custom-moosefs-perl
 PKGREL=1
 
@@ -32,6 +32,7 @@ install:
 	install -d ${DESTDIR}${PERLDIR}/PVE/Storage/Custom
 	for i in ${SOURCES}; do install -D -m 0644 $$i ${DESTDIR}${PERLDIR}/PVE/Storage/Custom/$$i; done
 	install -D -m 0644 pve-moosefs-nbd.conf ${DESTDIR}${PREFIX}/lib/modprobe.d/pve-moosefs-nbd.conf
+	install -D -m 0644 pve-moosefs.logrotate ${DESTDIR}/etc/logrotate.d/pve-moosefs
 	# Install the patch file
 	install -d ${DESTDIR}${DATADIR}
 	install -m 0644 pve-moosefs-capacity.patch pve-container-move.patch ${DESTDIR}${DATADIR}/
@@ -49,7 +50,7 @@ ${DEB}: ${MFSBDEV_BINARY}
 	sed -e s/@@VERSION@@/${VERSION}/ -e s/@@PKGRELEASE@@/${PKGREL}/ -e s/@@ARCH@@/${ARCH}/ <control.in >debian/DEBIAN/control
 	install -D -m 0644 copyright debian/${DOCDIR}/copyright
 	install -m 0644 changelog.Debian debian/${DOCDIR}/
-	install -m 0644 triggers debian/DEBIAN/
+	install -m 0644 triggers conffiles debian/DEBIAN/
 	install -m 0755 postinst debian/DEBIAN/
 	install -m 0755 prerm debian/DEBIAN/
 	gzip -9n debian/${DOCDIR}/changelog.Debian
@@ -93,6 +94,7 @@ test-patches:
 test-api:
 	perl tests/storage-api.pl
 	perl tests/storage-password.pl
+	perl -T tests/debug-log.pl
 
 # Creates, migrates, clones and destroys test guests, and backs one up to local.
 # make test-guests NBD=<NBD storage> FILE=<file storage> PEER=<other node> VMID=<first of 4 unused IDs>
@@ -119,6 +121,20 @@ test-nbd:
 	perl -T tests/nbd-lease.pl "${STORAGE}" "${VMID}"
 	perl -T tests/nbd-old-bridge.pl "${STORAGE}" "${VMID}"
 	perl -T tests/nbd-free.pl "${STORAGE}" "${VMID}"
+
+# Run on a node whose export entry lacks 'admin', which templates need.
+# make test-template-no-admin STORAGE=<MooseFS storage> VMID=<unused ID>
+.PHONY: test-template-no-admin
+test-template-no-admin:
+	@test -n "${STORAGE}" && test -n "${VMID}" || { echo "usage: make test-template-no-admin STORAGE=<MooseFS storage> VMID=<unused ID>"; exit 1; }
+	perl -T tests/template-no-admin.pl "${STORAGE}" "${VMID}"
+
+# Adds and removes test storages on this node, under an empty subfolder that exists.
+# make test-remove MASTER=<MooseFS master> SUBFOLDER=<empty subfolder> VMID=<unused ID>
+.PHONY: test-remove
+test-remove:
+	@test -n "${MASTER}" && test -n "${SUBFOLDER}" && test -n "${VMID}" || { echo "usage: make test-remove MASTER=<MooseFS master> SUBFOLDER=<empty subfolder> VMID=<unused ID>"; exit 1; }
+	tests/storage-remove.sh "${MASTER}" "${SUBFOLDER}" "${VMID}"
 
 .PHONY: clean
 clean:
