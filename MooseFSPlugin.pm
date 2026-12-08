@@ -17,6 +17,7 @@ use Time::HiRes ();
 
 use PVE::Storage::Plugin;
 use PVE::Tools qw(run_command);
+use PVE::INotify;
 use PVE::Network;
 use PVE::ProcFSTools;
 
@@ -299,12 +300,60 @@ sub moosefs_service_log {
     return join('; ', @lines);
 }
 
+# Wait until a transient unit has exited and systemd has dropped it, so a unit
+# of the same name can be started again.
+sub moosefs_wait_unit_gone {
+    my ($unit, $timeout) = @_;
+
+    my $deadline = Time::HiRes::time() + $timeout;
+    while (1) {
+        my $state = '';
+        eval {
+            run_command(['/usr/bin/systemctl', 'show', '--property=LoadState', '--value', $unit],
+                outfunc => sub { $state .= shift }, timeout => 5);
+        };
+        return 1 if $state eq 'not-found';
+        return 0 if Time::HiRes::time() >= $deadline;
+        Time::HiRes::sleep(0.1);
+    }
+}
+
+# Stop the bridge of a storage that is being removed from this node, unless
+# another storage here uses the same socket. A disk that is still mapped keeps
+# it running, so no guest loses its disk.
 sub moosefs_stop_bdev {
-    my ($scfg) = @_;
+    my ($storeid, $scfg) = @_;
 
-    my $cmd = mfsbdev_command($scfg, 'stop');
+    return if !moosefs_bdev_is_active($scfg);
+    my $socket = moosefs_bdev_socket($scfg);
 
-    run_command($cmd, errmsg => 'mfsbdev stop failed');
+    my $cfg = PVE::Storage::config();
+    my $node = PVE::INotify::nodename();
+    for my $id (sort keys %{$cfg->{ids}}) {
+        my $other = $cfg->{ids}->{$id};
+        next if $id eq $storeid || $other->{type} ne 'moosefs' || !$other->{mfsbdev};
+        next if $other->{nodes} && !$other->{nodes}->{$node};
+        return if moosefs_bdev_socket($other) eq $socket;
+    }
+
+    my @mapped;
+    run_command(mfsbdev_command($scfg, 'list'), outfunc => sub {
+        push @mapped, $1 if $_[0] =~ /^file:\s+(\S+)/;
+    }, errmsg => "cannot list the disks that the NBD bridge for '$socket' serves");
+    if (@mapped) {
+        warn "the NBD bridge for '$socket' still serves " . join(', ', @mapped)
+            . ", so it keeps running. Stop it with 'systemctl stop "
+            . moosefs_bdev_unit($scfg) . "' once nothing uses these disks.\n";
+        return;
+    }
+
+    my $unit = moosefs_bdev_unit($scfg);
+    run_command(['/usr/bin/systemctl', 'stop', $unit], errmsg => "cannot stop $unit");
+    # A bridge that an older version started without this unit.
+    run_command(mfsbdev_command($scfg, 'stop'), errmsg => 'mfsbdev stop failed')
+        if moosefs_bdev_is_active($scfg);
+    moosefs_wait_unit_gone($unit, 10)
+        or warn "the NBD bridge service $unit has not exited yet\n";
 }
 
 # Mounting functions
@@ -353,6 +402,12 @@ sub moosefs_unmount {
     if (moosefs_is_mounted($mfsmaster, $mfsport, $path, $mountdata, $scfg->{mfssubfolder})) {
         my $cmd = ['/bin/umount', $path];
         run_command($cmd, errmsg => 'umount error');
+        # mfsmount finishes on its own after the unmount. Don't kill it: it may
+        # still be writing data back. Until it exits, the storage can't be
+        # mounted again.
+        my $unit = moosefs_service_name('pve-moosefs-mount', $path);
+        moosefs_wait_unit_gone($unit, 30)
+            or warn "MooseFS mount service $unit has not exited yet\n";
     }
 }
 
@@ -2017,6 +2072,11 @@ sub on_delete_hook {
     my ($class, $storeid, $scfg, $cache) = @_;
 
     moosefs_set_password($storeid, undef);
+
+    if ($scfg->{mfsbdev}) {
+        eval { moosefs_stop_bdev($storeid, $scfg) };
+        warn $@ if $@;
+    }
 
     $cache->{mountdata} = PVE::ProcFSTools::parse_proc_mounts()
         if !$cache->{mountdata};
