@@ -1,4 +1,4 @@
-VERSION=0.3.3
+VERSION=0.3.4
 PACKAGE=libpve-storage-custom-moosefs-perl
 PKGREL=1
 
@@ -135,6 +135,7 @@ test-template-no-admin:
 test-remove:
 	@test -n "${MASTER}" && test -n "${SUBFOLDER}" && test -n "${VMID}" || { echo "usage: make test-remove MASTER=<MooseFS master> SUBFOLDER=<empty subfolder> VMID=<unused ID>"; exit 1; }
 	tests/storage-remove.sh "${MASTER}" "${SUBFOLDER}" "${VMID}"
+	perl -T tests/removal-marker.pl "${MASTER}" "${SUBFOLDER}"
 
 .PHONY: clean
 clean:

@@ -67,5 +67,27 @@ check "the bridge is still running" "bridge_running"
 check "remove the second" "pvesm remove $b"
 check "the bridge is stopped" "! bridge_running"
 
+echo "# a status check during the removal doesn't mount the storage again"
+# pvestatd activates every storage in storage.cfg, and Proxmox only drops the
+# storage from it after the removal hook. 'pvesm status' does the same.
+remove_while_checked() {
+    rm -f "$logs/stop"
+    ( until [ -e "$logs/stop" ]; do pvesm status --storage $a >/dev/null 2>&1; done ) &
+    local poller=$!
+    pvesm remove $a
+    local result=$?
+    # Let the status check that is running finish, so whatever it started is
+    # there to see.
+    touch "$logs/stop"
+    wait $poller
+    return $result
+}
+for round in 1 2 3; do
+    check "round $round: add the storage and start the bridge" "add $a && pvesm alloc $a $vmid vm-$vmid-disk-0.raw 64M && pvesm path $disk && pvesm free $disk && bridge_running"
+    check "round $round: remove it while its status is checked" "remove_while_checked"
+    check "round $round: the storage is unmounted, and its mount has stopped" "mount_gone $a"
+    check "round $round: the bridge is stopped" "! bridge_running"
+done
+
 echo "1..$count"
 exit $failed

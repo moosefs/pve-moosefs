@@ -318,6 +318,63 @@ sub moosefs_wait_unit_gone {
     }
 }
 
+# Proxmox runs on_delete_hook before it drops the storage from storage.cfg, so
+# pvestatd can activate the storage while the hook removes it, or after the
+# hook but before storage.cfg is written. The hook holds this lock and leaves a
+# marker with the digest of storage.cfg, and activate_storage takes the lock and
+# checks the marker.
+sub moosefs_storage_lock {
+    my ($storeid, $code) = @_;
+
+    my ($safe) = $storeid =~ /\A([a-zA-Z0-9._-]+)\z/
+        or die "invalid storage ID '$storeid'\n";
+    # Proxmox keeps its own storage locks here. Other users can't write to it.
+    my $lockdir = '/var/lock/pve-manager';
+    mkdir $lockdir;
+    my $result = PVE::Tools::lock_file("$lockdir/pve-moosefs-storage-$safe", 60, $code);
+    die $@ if $@;
+    return $result;
+}
+
+# Under /run, so a reboot clears it.
+sub moosefs_removal_marker {
+    my ($storeid) = @_;
+
+    my ($safe) = $storeid =~ /\A([a-zA-Z0-9._-]+)\z/
+        or die "invalid storage ID '$storeid'\n";
+    return "/run/pve-moosefs/removing/$safe";
+}
+
+sub moosefs_mark_removal {
+    my ($storeid) = @_;
+
+    File::Path::make_path('/run/pve-moosefs/removing');
+    PVE::Tools::file_set_contents(moosefs_removal_marker($storeid),
+        PVE::Storage::config()->{digest} . "\n");
+}
+
+sub moosefs_clear_removal {
+    my ($storeid) = @_;
+
+    my $marker = moosefs_removal_marker($storeid);
+    unlink($marker) or $!{ENOENT} or die "cannot remove '$marker': $!\n";
+}
+
+# Removed, or being removed: the storage is gone from storage.cfg, or
+# storage.cfg hasn't changed since the removal hook ran. If storage.cfg changed
+# and still has the storage, the removal failed or the storage was added again,
+# so the marker no longer counts.
+sub moosefs_is_being_removed {
+    my ($storeid) = @_;
+
+    my $marker = moosefs_removal_marker($storeid);
+    my $digest = eval { PVE::Tools::file_read_firstline($marker) } // return 0;
+    my $cfg = PVE::Storage::config();
+    return 1 if !$cfg->{ids}->{$storeid} || $digest eq $cfg->{digest};
+    moosefs_clear_removal($storeid);
+    return 0;
+}
+
 # Stop the bridge of a storage that is being removed from this node, unless
 # another storage here uses the same socket. A disk that is still mapped keeps
 # it running, so no guest loses its disk.
@@ -2016,9 +2073,6 @@ sub check_connection {
 sub activate_storage {
     my ($class, $storeid, $scfg, $cache) = @_;
 
-    $cache->{mountdata} = PVE::ProcFSTools::parse_proc_mounts()
-        if !$cache->{mountdata};
-
     my $path = $scfg->{path};
 
     my $mfsmaster = $scfg->{mfsmaster} // 'mfsmaster';
@@ -2027,19 +2081,25 @@ sub activate_storage {
 
     my $mfssubfolder = $scfg->{mfssubfolder};
 
-    if (!moosefs_is_mounted($mfsmaster, $mfsport, $path, $cache->{mountdata}, $mfssubfolder)) {
+    moosefs_storage_lock($storeid, sub {
+        die "storage '$storeid' is being removed\n" if moosefs_is_being_removed($storeid);
 
-        File::Path::make_path($path) if !(defined($scfg->{mkdir}) && !$scfg->{mkdir});
+        # The removal may have unmounted it while this waited for the lock.
+        $cache->{mountdata} = PVE::ProcFSTools::parse_proc_mounts();
+        if (!moosefs_is_mounted($mfsmaster, $mfsport, $path, $cache->{mountdata}, $mfssubfolder)) {
 
-        die "unable to activate storage '$storeid' - " .
-            "directory '$path' does not exist\n" if ! -d $path;
+            File::Path::make_path($path) if !(defined($scfg->{mkdir}) && !$scfg->{mkdir});
 
-        moosefs_mount($scfg, $storeid);
-    }
+            die "unable to activate storage '$storeid' - " .
+                "directory '$path' does not exist\n" if ! -d $path;
 
-    if ($scfg->{mfsbdev} && !moosefs_bdev_is_active($scfg)) {
-        moosefs_start_bdev($scfg, $storeid);
-    }
+            moosefs_mount($scfg, $storeid);
+        }
+
+        if ($scfg->{mfsbdev} && !moosefs_bdev_is_active($scfg)) {
+            moosefs_start_bdev($scfg, $storeid);
+        }
+    });
 
     $class->SUPER::activate_storage($storeid, $scfg, $cache);
 
@@ -2052,6 +2112,8 @@ sub activate_storage {
 sub on_add_hook {
     my ($class, $storeid, $scfg, %sensitive) = @_;
 
+    # A storage that was just removed can be added again at once.
+    moosefs_clear_removal($storeid);
     moosefs_set_password($storeid, $sensitive{mfspassword}) if defined($sensitive{mfspassword});
     return undef;
 }
@@ -2073,25 +2135,27 @@ sub on_delete_hook {
 
     moosefs_set_password($storeid, undef);
 
-    if ($scfg->{mfsbdev}) {
-        eval { moosefs_stop_bdev($storeid, $scfg) };
-        warn $@ if $@;
-    }
+    moosefs_storage_lock($storeid, sub {
+        moosefs_mark_removal($storeid);
 
-    $cache->{mountdata} = PVE::ProcFSTools::parse_proc_mounts()
-        if !$cache->{mountdata};
+        if ($scfg->{mfsbdev}) {
+            eval { moosefs_stop_bdev($storeid, $scfg) };
+            warn $@ if $@;
+        }
 
-    my $path = $scfg->{path};
+        my $path = $scfg->{path};
 
-    my $mfsmaster = $scfg->{mfsmaster} // 'mfsmaster';
+        my $mfsmaster = $scfg->{mfsmaster} // 'mfsmaster';
 
-    my $mfsport = $scfg->{mfsport} // '9421';
+        my $mfsport = $scfg->{mfsport} // '9421';
 
-    my $mfssubfolder = $scfg->{mfssubfolder};
+        my $mfssubfolder = $scfg->{mfssubfolder};
 
-    if (moosefs_is_mounted($mfsmaster, $mfsport, $path, $cache->{mountdata}, $mfssubfolder)) {
-        moosefs_unmount($scfg);
-    }
+        if (moosefs_is_mounted($mfsmaster, $mfsport, $path,
+            PVE::ProcFSTools::parse_proc_mounts(), $mfssubfolder)) {
+            moosefs_unmount($scfg);
+        }
+    });
 }
 
 1;
