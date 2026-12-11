@@ -1,3 +1,10 @@
+libpve-storage-custom-moosefs-perl (0.3.4-1) unstable; urgency=medium
+
+  * Keep pvestatd from mounting a storage and starting its NBD bridge again
+    while 'pvesm remove' removes it
+
+ -- Benjamin Arntzen <zorlin@gmail.com>  Fri, 11 Dec 2026 21:45:00 +0800
+
 libpve-storage-custom-moosefs-perl (0.3.3-1) unstable; urgency=medium
 
   * Put a disk back as it was if making it a template fails, such as when the
