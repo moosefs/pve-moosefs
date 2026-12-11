@@ -135,6 +135,7 @@ test-template-no-admin:
 test-remove:
 	@test -n "${MASTER}" && test -n "${SUBFOLDER}" && test -n "${VMID}" || { echo "usage: make test-remove MASTER=<MooseFS master> SUBFOLDER=<empty subfolder> VMID=<unused ID>"; exit 1; }
 	tests/storage-remove.sh "${MASTER}" "${SUBFOLDER}" "${VMID}"
+	perl -T tests/removal-marker.pl "${MASTER}" "${SUBFOLDER}"
 
 .PHONY: clean
 clean:
