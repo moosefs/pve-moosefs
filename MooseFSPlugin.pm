@@ -636,9 +636,8 @@ sub volume_has_feature {
         }
     }
 
-    if (defined($features->{$feature}->{$key}->{$format})) {
-        return 1;
-    }
+    # Not defined(): a format switched off above is defined, as 0.
+    return 1 if $features->{$feature}->{$key}->{$format};
     return undef;
 }
 
