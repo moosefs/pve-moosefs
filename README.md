@@ -26,8 +26,8 @@ An export entry that meets all four requirements, in `mfsexports.cfg` on the Mas
 Install the package on every node that will use the storage:
 
 ```bash
-curl -LO https://github.com/moosefs/pve-moosefs/releases/download/v0.3.3/libpve-storage-custom-moosefs-perl_0.3.3-1_amd64.deb
-apt install ./libpve-storage-custom-moosefs-perl_0.3.3-1_amd64.deb
+curl -LO https://github.com/moosefs/pve-moosefs/releases/download/v0.4.0/libpve-storage-custom-moosefs-perl_0.4.0-1_amd64.deb
+apt install ./libpve-storage-custom-moosefs-perl_0.4.0-1_amd64.deb
 ```
 
 Use `apt`, not `dpkg -i`: `apt` also installs the dependencies, such as `patch`. To upgrade, install the package of the new release the same way.

@@ -1,3 +1,14 @@
+libpve-storage-custom-moosefs-perl (0.4.0-1) unstable; urgency=medium
+
+  * Take snapshots of qcow2 disks with mfsmakesnapshot, also while the VM
+    runs, and make clones, templates and same-format copies of them at once
+  * Keep taking snapshots inside qcow2 disks that already have some, that have
+    a backing file, or that run on Proxmox VE 8
+  * Delete a qcow2 disk's MooseFS snapshots with the disk
+  * Stop offering qcow2 and vmdk features on NBD storages
+
+ -- Benjamin Arntzen <zorlin@gmail.com>  Fri, 18 Dec 2026 12:00:00 +0800
+
 libpve-storage-custom-moosefs-perl (0.3.4-1) unstable; urgency=medium
 
   * Keep pvestatd from mounting a storage and starting its NBD bridge again
