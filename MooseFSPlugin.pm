@@ -1816,15 +1816,14 @@ sub moosefs_copies_whole {
 # Whether the snapshots of a disk are MooseFS copies in its snapshot directory.
 # Raw disks always use them. A qcow2 disk does too, unless it keeps qcow2's own
 # snapshots: because it has some already, so that they stay together, or because
-# Proxmox is older than its snapshot method API and has QEMU take them while the
-# VM runs, without asking the storage.
+# it has a backing file.
 sub moosefs_storage_snapshots {
     my ($class, $scfg, $volname) = @_;
 
     my ($vtype, $name, $vmid, undef, undef, undef, $format) = $class->parse_volname($volname);
     return 0 if $vtype ne 'images';
     return 1 if $format eq 'raw';
-    return 0 if $format ne 'qcow2' || !PVE::Storage->can('volume_qemu_snapshot_method');
+    return 0 if $format ne 'qcow2';
     return moosefs_copies_whole($scfg, $vmid, $name, $format);
 }
 

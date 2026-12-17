@@ -135,15 +135,6 @@ my $finished = eval {
     @cleanup = grep { $_ ne $from_base } @cleanup;
     ok(!-e $file->($from_base), 'a qcow2 disk can be deleted');
     ok(!-e "$root/images/$clone_vmid/snaps/gone", 'with its snapshots');
-
-    # Proxmox 8 takes qcow2 snapshots inside QEMU while a VM runs, whatever the storage says.
-    {
-        no strict 'refs';
-        local *{'PVE::Storage::volume_qemu_snapshot_method'};
-        $class->volume_snapshot($scfg, $storeid, $old, 'four');
-        is($internal->($file->($old)), 1, 'without the snapshot method API, qcow2 snapshots stay inside the disk');
-        $class->volume_snapshot_delete($scfg, $storeid, $old, 'four');
-    }
     1;
 };
 my $error = $@;
