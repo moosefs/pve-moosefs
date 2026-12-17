@@ -24,9 +24,10 @@ logs=$(mktemp -d)
 failed=0 count=0
 check() { count=$((count + 1)); if eval "$2" >"$logs/last" 2>&1; then echo "ok $count - $1"; else echo "not ok $count - $1"; sed "s/^/#   /" "$logs/last" | tail -5; failed=1; return 1; fi; }
 # Reach the other node as Proxmox does: plain ssh doesn't know the cluster's host keys.
-mapfile -t peer_ssh < <(perl -MPVE::SSHInfo -e \
-    'print map { "$_\n" } @{PVE::SSHInfo::ssh_info_to_command(PVE::SSHInfo::get_ssh_info($ARGV[0]))}' "$peer")
-"${peer_ssh[@]}" true || { echo "cannot reach $peer over ssh" >&2; exit 2; }
+# Load the cluster's member list first, or the node's address is looked up in DNS.
+mapfile -t peer_ssh < <(perl -MPVE::Cluster -MPVE::SSHInfo -e 'PVE::Cluster::cfs_update();
+    print map { "$_\n" } @{PVE::SSHInfo::ssh_info_to_command(PVE::SSHInfo::get_ssh_info($ARGV[0]))}' "$peer")
+[ ${#peer_ssh[@]} -gt 0 ] && "${peer_ssh[@]}" true || { echo "cannot reach $peer over ssh" >&2; exit 2; }
 # ssh joins its arguments into one command line, so quote each one.
 on_node() { local node=$1; shift; if [ "$node" = "$here" ]; then "$@"; else "${peer_ssh[@]}" "$(printf '%q ' "$@")"; fi; }
 socket=$(pvesh get /storage/$nbd --output-format json | perl -MJSON -0e 'print decode_json(<STDIN>)->{mfsnbdlink} // "/dev/mfs/nbdsock"')
