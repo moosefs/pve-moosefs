@@ -105,7 +105,6 @@ A qcow2 disk's snapshots are taken this way, also while its VM runs, and not ins
 
 - A disk that already has snapshots inside it keeps them together. Once they are all deleted, its next snapshot is a MooseFS snapshot.
 - A linked clone made by an earlier version names its template disk as a backing file, which a copy elsewhere could not find.
-- On Proxmox VE 8, QEMU takes snapshots of a running VM's qcow2 disks itself, without asking the storage.
 
 A storage migration that would take the snapshots along is refused for a disk with MooseFS snapshots, as for raw disks.
 
