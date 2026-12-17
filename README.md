@@ -26,8 +26,8 @@ An export entry that meets all four requirements, in `mfsexports.cfg` on the Mas
 Install the package on every node that will use the storage:
 
 ```bash
-curl -LO https://github.com/moosefs/pve-moosefs/releases/download/v0.3.3/libpve-storage-custom-moosefs-perl_0.3.3-1_amd64.deb
-apt install ./libpve-storage-custom-moosefs-perl_0.3.3-1_amd64.deb
+curl -LO https://github.com/moosefs/pve-moosefs/releases/download/v0.4.0/libpve-storage-custom-moosefs-perl_0.4.0-1_amd64.deb
+apt install ./libpve-storage-custom-moosefs-perl_0.4.0-1_amd64.deb
 ```
 
 Use `apt`, not `dpkg -i`: `apt` also installs the dependencies, such as `patch`. To upgrade, install the package of the new release the same way.
@@ -95,13 +95,20 @@ To switch a disk later, use Move disk, or Move volume for a container. The move 
 
 ## Snapshots, clones, and templates
 
-For raw disks, the plugin uses `mfsmakesnapshot`. A MooseFS snapshot copies a file of any size at once. The copy shares data with the original until either is written.
+For raw and qcow2 disks, the plugin uses `mfsmakesnapshot`. A MooseFS snapshot copies a file of any size at once. The copy shares data with the original until either is written.
 
 - **Snapshots** are files in `images/<VMID>/snaps/<snapshot>/` under the mount point. A rollback replaces the disk with that file.
 - **Clones**, linked or full, on the same storage are made at once, from the current state or from a snapshot. Proxmox reports `copied at once on MooseFS`. A clone is an independent disk.
 - **Templates**: the disk is renamed from `vm-` to `base-`, becomes read-only, and gets the `immutable` attribute. This needs `admin` on the export entry. If the attribute can't be set, the disk is put back as it was.
 
-These still copy block by block: clones and moves to another storage, a full clone to another format, a full clone of a running VM without a snapshot, EFI disks, TPM state, and qcow2 or vmdk disks.
+A qcow2 disk's snapshots are taken this way, also while its VM runs, and not inside the qcow2 file. Some qcow2 disks keep taking snapshots inside the file, as Proxmox does by default:
+
+- A disk that already has snapshots inside it keeps them together. Once they are all deleted, its next snapshot is a MooseFS snapshot.
+- A linked clone made by an earlier version names its template disk as a backing file, which a copy elsewhere could not find.
+
+A storage migration that would take the snapshots along is refused for a disk with MooseFS snapshots, as for raw disks.
+
+These still copy block by block: clones and moves to another storage, a full clone to another format, a full clone of a running VM without a snapshot, EFI disks, TPM state, vmdk disks, and qcow2 disks that keep snapshots inside the file.
 
 ## Remove a storage
 

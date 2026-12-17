@@ -1,4 +1,4 @@
-VERSION=0.3.4
+VERSION=0.4.0
 PACKAGE=libpve-storage-custom-moosefs-perl
 PKGREL=1
 
@@ -121,6 +121,14 @@ test-nbd:
 	perl -T tests/nbd-lease.pl "${STORAGE}" "${VMID}"
 	perl -T tests/nbd-old-bridge.pl "${STORAGE}" "${VMID}"
 	perl -T tests/nbd-free.pl "${STORAGE}" "${VMID}"
+
+# Snapshots, clones and templates of qcow2 disks, also of a running VM; uses 3 IDs from VMID.
+# make test-qcow2 FILE=<file storage> VMID=<first of 3 unused IDs>
+.PHONY: test-qcow2
+test-qcow2:
+	@test -n "${FILE}" && test -n "${VMID}" || { echo "usage: make test-qcow2 FILE=<file storage> VMID=<first of 3 unused IDs>"; exit 1; }
+	perl -T tests/qcow2-snapshots.pl "${FILE}" "${VMID}"
+	tests/guest-qcow2.sh "${FILE}" "${VMID}"
 
 # Run on a node whose export entry lacks 'admin', which templates need.
 # make test-template-no-admin STORAGE=<MooseFS storage> VMID=<unused ID>

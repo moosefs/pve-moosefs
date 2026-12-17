@@ -624,6 +624,14 @@ sub volume_has_feature {
         $key =  $isBase ? 'base' : 'current';
     }
 
+    # clone_image copies a qcow2 disk at once when the copy is a whole disk, and its
+    # snapshots when they are MooseFS copies.
+    if ($feature eq 'clone' && $key ne 'base' && $vtype eq 'images' && $format eq 'qcow2') {
+        $features->{clone}->{$key}->{qcow2} = $snapname
+            ? $class->moosefs_storage_snapshots($scfg, $volname)
+            : moosefs_copies_whole($scfg, $vmid, $name, $format);
+    }
+
     # If mfsbdev is active, qcow2 and vmdk are generally not supported for NBD-backed devices.
     # However, we want to keep them enabled for efidisks, as they will be file-backed.
     if ($scfg->{mfsbdev}) {
@@ -636,9 +644,8 @@ sub volume_has_feature {
         }
     }
 
-    if (defined($features->{$feature}->{$key}->{$format})) {
-        return 1;
-    }
+    # Not defined(): a format switched off above is defined, as 0.
+    return 1 if $features->{$feature}->{$key}->{$format};
     return undef;
 }
 
@@ -1104,7 +1111,7 @@ sub free_image {
     my ($vtype, $parsed_name, $vmid, undef, undef, undef, $vol_format) = $class->parse_volname($volname);
 
     return $class->SUPER::free_image($storeid, $scfg, $volname, $isBase, $format_param)
-        if $vtype ne 'images' || $vol_format ne 'raw'
+        if $vtype ne 'images' || $vol_format !~ /\A(?:raw|qcow2)\z/
         || $parsed_name =~ /^vm-\d+-(?:state-|tpmstate)/;
 
     ($vmid) = $vmid =~ /\A([0-9]+)\z/ or die "invalid MooseFS volume owner\n";
@@ -1532,10 +1539,8 @@ sub filesystem_path {
         return wantarray ? ($tpm_path, $vmid, $vtype) : $tpm_path;
     }
 
-    # Handle snapshots for raw format in MooseFS
-    if (defined($snapname) && $vtype eq 'images' && $format eq 'raw') {
-        # MooseFS supports snapshots for raw files through mfsmakesnapshot
-        # Return the path to the snapshot file
+    # Snapshots made with mfsmakesnapshot are files of their own.
+    if (defined($snapname) && $class->moosefs_storage_snapshots($scfg, $volname)) {
         my $mountpoint = $scfg->{path};
         my $snap_path = "$mountpoint/images/$vmid/snaps/$snapname/$name";
         return wantarray ? ($snap_path, $vmid, $vtype) : $snap_path;
@@ -1667,7 +1672,7 @@ sub volume_snapshot {
 
     my ($storageType, $name, $vmid, $basename, $basedvmid, $isBase, $format) = $class->parse_volname($volname);
 
-    if ($format ne 'raw') {
+    if (!$class->moosefs_storage_snapshots($scfg, $volname)) {
         return PVE::Storage::Plugin::volume_snapshot(@_);
     }
 
@@ -1711,7 +1716,7 @@ sub volume_snapshot_delete {
 
     my ($storageType, $name, $vmid, $basename, $basedvmid, $isBase, $format) = $class->parse_volname($volname);
 
-    if ($format ne 'raw') {
+    if (!$class->moosefs_storage_snapshots($scfg, $volname)) {
         return PVE::Storage::Plugin::volume_snapshot_delete(@_);
     }
 
@@ -1736,7 +1741,7 @@ sub volume_snapshot_rollback {
 
     my ($storageType, $name, $vmid, $basename, $basedvmid, $isBase, $format) = $class->parse_volname($volname);
 
-    if ($format ne 'raw') {
+    if (!$class->moosefs_storage_snapshots($scfg, $volname)) {
         return PVE::Storage::Plugin::volume_snapshot_rollback(@_);
     }
 
@@ -1753,11 +1758,11 @@ sub volume_snapshot_rollback {
 
     # PVE stops the guest before rollback. Release any leftover mapping so
     # activation opens the restored file through a fresh bridge handle.
-    moosefs_bdev_unmap_verified($scfg, "/images/$vmid/$name") if $scfg->{mfsbdev};
+    moosefs_bdev_unmap_verified($scfg, "/images/$vmid/$name") if $scfg->{mfsbdev} && $format eq 'raw';
     run_command(['/usr/bin/mfsmakesnapshot', '-o', $snapshot, "$image_dir/$name"],
         errmsg => 'An error occurred while restoring the snapshot');
     # The guest is stopped, and a snapshot of it running says it is in use.
-    ext4_mmp_clear_copy("$image_dir/$name");
+    ext4_mmp_clear_copy("$image_dir/$name") if $format eq 'raw';
 
     return undef;
 }
@@ -1776,6 +1781,68 @@ sub moosefs_image_file {
     return "$mountpoint/images/$vmid/$name" if !defined($snap);
     ($snap) = $snap =~ /\A([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\z/ or die "invalid snapshot name\n";
     return "$mountpoint/images/$vmid/snaps/$snap/$name";
+}
+
+# Whether a qcow2 image reads another file through a backing path, and how many
+# snapshots it holds inside it, from its header.
+use constant QCOW2_MAGIC => 0x514649fb;
+
+sub qcow2_header {
+    my ($file) = @_;
+
+    open(my $fh, '<:raw', $file) or die "cannot open '$file': $!\n";
+    my $header = '';
+    my $read = sysread($fh, $header, 64);
+    close($fh);
+    die "'$file' is not a qcow2 image\n"
+        if !defined($read) || $read < 64 || unpack('N', $header) != QCOW2_MAGIC;
+    my ($backing_offset) = unpack('Q>', substr($header, 8, 8));
+    my ($snapshots) = unpack('N', substr($header, 60, 4));
+    return { backing => $backing_offset != 0, snapshots => $snapshots };
+}
+
+# Whether a MooseFS copy of a disk is a complete, independent disk. A qcow2 disk
+# with snapshots inside it would pass them to a copy that knows nothing of them,
+# and one with a backing file names it by a path relative to its own directory.
+sub moosefs_copies_whole {
+    my ($scfg, $vmid, $name, $format) = @_;
+
+    return 1 if $format eq 'raw';
+    return 0 if $format ne 'qcow2';
+    my $header = qcow2_header(moosefs_image_file($scfg, $vmid, $name));
+    return !$header->{backing} && !$header->{snapshots};
+}
+
+# Whether the snapshots of a disk are MooseFS copies in its snapshot directory.
+# Raw disks always use them. A qcow2 disk does too, unless it keeps qcow2's own
+# snapshots: because it has some already, so that they stay together, or because
+# it has a backing file.
+sub moosefs_storage_snapshots {
+    my ($class, $scfg, $volname) = @_;
+
+    my ($vtype, $name, $vmid, undef, undef, undef, $format) = $class->parse_volname($volname);
+    return 0 if $vtype ne 'images';
+    return 1 if $format eq 'raw';
+    return 0 if $format ne 'qcow2';
+    return moosefs_copies_whole($scfg, $vmid, $name, $format);
+}
+
+sub volume_qemu_snapshot_method {
+    my ($class, $storeid, $scfg, $volname) = @_;
+
+    my ($vtype, undef, undef, undef, undef, undef, $format) = $class->parse_volname($volname);
+    return $class->SUPER::volume_qemu_snapshot_method($storeid, $scfg, $volname)
+        if $vtype ne 'images' || $format ne 'qcow2';
+    return $class->moosefs_storage_snapshots($scfg, $volname) ? 'storage' : 'qemu';
+}
+
+# A disk whose snapshots are MooseFS copies would arrive without them.
+sub volume_export_formats {
+    my ($class, $scfg, $storeid, $volname, $snapshot, $base_snapshot, $with_snapshots) = @_;
+
+    return () if $with_snapshots && $class->moosefs_storage_snapshots($scfg, $volname);
+    return $class->SUPER::volume_export_formats($scfg, $storeid, $volname, $snapshot, $base_snapshot,
+        $with_snapshots);
 }
 
 # Proxmox makes container filesystems with ext4's multi-mount protection (MMP). A
@@ -1832,7 +1899,7 @@ sub create_base {
 
     my ($vtype, $name, $vmid, undef, undef, $isBase, $format) = $class->parse_volname($volname);
     return $class->SUPER::create_base($storeid, $scfg, $volname)
-        if $vtype ne 'images' || $format ne 'raw';
+        if $vtype ne 'images' || !moosefs_copies_whole($scfg, $vmid, $name, $format);
     die "create_base not possible with base image\n" if $isBase;
 
     (my $newname = $name) =~ s/^vm-/base-/;
@@ -1870,13 +1937,13 @@ sub clone_image {
 
     my ($vtype, $name, $source_vmid, undef, undef, $isBase, $format) = $class->parse_volname($volname);
     return $class->SUPER::clone_image($scfg, $storeid, $volname, $vmid, $snap)
-        if $vtype ne 'images' || $format ne 'raw';
+        if $vtype ne 'images' || !moosefs_copies_whole($scfg, $source_vmid, $name, $format);
 
     my $source = moosefs_image_file($scfg, $source_vmid, $name, $snap);
     die "cannot clone '$storeid:$volname'" . ($snap ? " at snapshot '$snap'" : '') . ": $source does not exist\n"
         if !-f $source;
 
-    my $newname = $class->find_free_diskname($storeid, $scfg, $vmid, 'raw', 1);
+    my $newname = $class->find_free_diskname($storeid, $scfg, $vmid, $format, 1);
     my $target = moosefs_image_file($scfg, $vmid, $newname);
     my $target_dir = File::Basename::dirname($target);
     File::Path::make_path($target_dir);
@@ -1909,16 +1976,18 @@ sub instant_copy {
     my ($storeid, $volname) = PVE::Storage::parse_volume_id($volid, 1);
     return undef if !defined($storeid);
     return undef if defined($target_storeid) && $target_storeid ne $storeid;
-    return undef if defined($target_format) && $target_format ne 'raw';
     # Their size and content are set separately when they're cloned.
     return undef if defined($drivename) && $drivename =~ /^(?:efidisk|tpmstate)/;
 
     my $scfg = PVE::Storage::storage_config($cfg, $storeid);
     return undef if $scfg->{type} ne type();
 
-    my ($vtype, $name, undef, undef, undef, undef, $format) = __PACKAGE__->parse_volname($volname);
-    return undef if $vtype ne 'images' || $format ne 'raw';
+    my ($vtype, $name, $source_vmid, undef, undef, undef, $format) = __PACKAGE__->parse_volname($volname);
+    return undef if $vtype ne 'images' || $format !~ /\A(?:raw|qcow2)\z/;
+    return undef if defined($target_format) && $target_format ne $format;
     return undef if $name =~ /^vm-\d+-(?:cloudinit|state-|tpmstate)/;
+    return undef if !moosefs_copies_whole($scfg, $source_vmid, $name, $format);
+    return undef if defined($snap) && !__PACKAGE__->moosefs_storage_snapshots($scfg, $volname);
 
     return PVE::Storage::vdisk_clone($cfg, $volid, $vmid, $snap);
 }
