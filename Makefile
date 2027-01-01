@@ -1,4 +1,4 @@
-VERSION=0.4.0
+VERSION=0.4.1
 PACKAGE=libpve-storage-custom-moosefs-perl
 PKGREL=1
 
