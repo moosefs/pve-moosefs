@@ -13,6 +13,7 @@ use File::Path;
 use File::Basename;
 use POSIX qw(strftime);
 use Socket qw(SOL_SOCKET SO_PEERCRED);
+use Text::ParseWords qw(shellwords);
 use Time::HiRes ();
 
 use PVE::Storage::Plugin;
@@ -151,6 +152,140 @@ sub moosefs_bdev_unit {
         : moosefs_service_name('pve-moosefs-bdev', $socket);
 }
 
+# What a bridge serves: one MooseFS master, port, and subfolder per socket.
+sub moosefs_bdev_identity {
+    my ($scfg) = @_;
+
+    my $master = lc($scfg->{mfsmaster} // 'mfsmaster');
+    my $port = $scfg->{mfsport} // '9421';
+    my $subfolder = $scfg->{mfssubfolder} // '/';
+    $subfolder =~ s{\A/+}{};
+    $subfolder =~ s{/+\z}{};
+    $subfolder = $subfolder eq '' ? '/' : "/$subfolder";
+
+    return { master => $master, port => "$port", subfolder => $subfolder };
+}
+
+sub moosefs_bdev_identity_key {
+    my ($identity) = @_;
+    return join("\0", @{$identity}{qw(master port subfolder)});
+}
+
+# Other block device storages on this node that would need a different bridge
+# on the same socket. A bridge can only serve one master and subfolder.
+sub moosefs_bdev_conflicts {
+    my ($scfg, $cfg) = @_;
+
+    $cfg //= PVE::Storage::config();
+    my $want = moosefs_bdev_identity_key(moosefs_bdev_identity($scfg));
+    my $socket = moosefs_bdev_socket($scfg);
+    my $node = PVE::INotify::nodename();
+
+    my @conflicts;
+    for my $id (sort keys %{$cfg->{ids} // {}}) {
+        my $other = $cfg->{ids}->{$id};
+        next if ref($other) ne 'HASH' || ($other->{type} // '') ne 'moosefs';
+        next if !$other->{mfsbdev} || $other->{disable};
+        next if $other->{nodes} && !$other->{nodes}->{$node};
+        next if moosefs_bdev_socket($other) ne $socket;
+        my $identity = moosefs_bdev_identity($other);
+        next if moosefs_bdev_identity_key($identity) eq $want;
+        push @conflicts, { id => $id, identity => $identity };
+    }
+    return @conflicts;
+}
+
+# Read the mfsbdev start arguments from a systemd bridge unit file. Returns the
+# master, port, and subfolder the running bridge serves, or undef if unknown.
+sub moosefs_bdev_parse_unit {
+    my ($text) = @_;
+
+    my $line;
+    while ($text =~ /^ExecStart=(.*)$/mg) {
+        my $value = $1;
+        $value =~ s/\r\z//;
+        if (length $value) {
+            $line = $value;
+        } else {
+            undef $line;
+        }
+    }
+    return undef if !defined $line;
+
+    $line =~ s/\A[:-@+!]+//;
+    my @argv = eval { shellwords($line) };
+    return undef if $@ || !@argv;
+
+    my ($index) = grep {
+        $argv[$_] eq MFSBDEV || $argv[$_] eq '/usr/sbin/mfsbdev'
+    } 0 .. $#argv;
+    return undef if !defined($index) || ($argv[$index + 1] // '') ne 'start';
+
+    my %config = (mfsmaster => 'mfsmaster', mfsport => '9421', mfssubfolder => '/');
+    my @args = @argv[$index + 2 .. $#argv];
+    my %field = ('-H' => 'mfsmaster', '-P' => 'mfsport', '-S' => 'mfssubfolder');
+    my %takes_value = map { $_ => 1 } qw(-H -P -B -S -p -x -l -i -o);
+    while (@args) {
+        my $arg = shift @args;
+        last if $arg eq '--';
+        if (my $name = $field{$arg}) {
+            return undef if !@args;
+            $config{$name} = shift @args;
+        } elsif ($arg =~ /\A-([HPS])(.+)\z/) {
+            $config{$field{"-$1"}} = $2;
+        } elsif ($takes_value{$arg}) {
+            return undef if !@args;
+            shift @args;
+        }
+    }
+    return moosefs_bdev_identity(\%config);
+}
+
+sub moosefs_bdev_unit_identity {
+    my ($unit) = @_;
+
+    open(my $fh, '<', "/run/systemd/transient/$unit") or return undef;
+    local $/;
+    my $text = <$fh>;
+    close($fh);
+    return moosefs_bdev_parse_unit($text // '');
+}
+
+# Refuse to use a socket that another storage needs for another master or
+# subfolder, and check that an already running bridge serves this storage.
+# Returns true if the bridge is active.
+sub moosefs_bdev_check_bridge {
+    my ($scfg, $storeid, $cfg) = @_;
+
+    my $socket = moosefs_bdev_socket($scfg);
+    my $which = defined($storeid) ? "storage '$storeid'" : 'this storage';
+    my $want = moosefs_bdev_identity($scfg);
+
+    my @conflicts = moosefs_bdev_conflicts($scfg, $cfg);
+    if (@conflicts) {
+        my $conflict = $conflicts[0];
+        my $other = $conflict->{identity};
+        die "MooseFS NBD socket '$socket' cannot serve both storage '$conflict->{id}' "
+            . "($other->{master}:$other->{port}, subfolder '$other->{subfolder}') and $which "
+            . "($want->{master}:$want->{port}, subfolder '$want->{subfolder}').\n"
+            . "Give '$conflict->{id}' its own socket with "
+            . "'pvesm set $conflict->{id} --mfsnbdlink <path>' or disable its block devices with "
+            . "'pvesm set $conflict->{id} --mfsbdev 0'.\n";
+    }
+
+    return 0 if !moosefs_bdev_is_active($scfg);
+
+    my $unit = moosefs_bdev_unit($scfg);
+    my $running = moosefs_bdev_unit_identity($unit);
+    if ($running && moosefs_bdev_identity_key($running) ne moosefs_bdev_identity_key($want)) {
+        die "MooseFS NBD bridge on '$socket' ($unit) serves "
+            . "$running->{master}:$running->{port}, subfolder '$running->{subfolder}', "
+            . "but $which needs $want->{master}:$want->{port}, subfolder '$want->{subfolder}'.\n"
+            . "Stop the bridge with 'systemctl stop $unit' once its disks are idle, then retry.\n";
+    }
+    return 1;
+}
+
 sub moosefs_service_password {
     my ($service, $cmd, $password, $option, $value_prefix) = @_;
     return ($cmd, undef) if !defined($password);
@@ -210,6 +345,9 @@ sub moosefs_set_password {
 sub moosefs_start_bdev {
     my ($scfg, $storeid) = @_;
 
+    # Do not reuse, or start, a bridge that cannot serve this storage.
+    return if moosefs_bdev_check_bridge($scfg, $storeid);
+
     my $mfsmaster = $scfg->{mfsmaster} // 'mfsmaster';
 
     my $mfspassword = moosefs_password($storeid, $scfg);
@@ -217,9 +355,6 @@ sub moosefs_start_bdev {
     my $mfsport = $scfg->{mfsport};
 
     my $mfssubfolder = $scfg->{mfssubfolder};
-
-    # Do not start mfsbdev if it is already running
-    return if moosefs_bdev_is_active($scfg);
 
     # Ensure NBD module is loaded before starting mfsbdev
     my $nbd_loaded = -d "/sys/module/nbd";
@@ -888,6 +1023,9 @@ sub moosefs_bdev_find_mapping {
 sub moosefs_bdev_lookup_mapping {
     my ($scfg, $mfs_path, $wait_for_mapping) = @_;
 
+    # Never look up a disk on a bridge that serves another subfolder.
+    moosefs_bdev_check_bridge($scfg);
+
     for my $attempt (1 .. 3) {
         my $device = eval { moosefs_bdev_find_mapping($scfg, $mfs_path) };
         my $error = $@;
@@ -904,6 +1042,7 @@ sub moosefs_bdev_lookup_mapping {
 sub moosefs_bdev_unmap_verified {
     my ($scfg, $mfs_path) = @_;
 
+    moosefs_bdev_check_bridge($scfg) if moosefs_bdev_is_active($scfg);
     return moosefs_bdev_lock($scfg, $mfs_path, sub {
         return moosefs_bdev_unmap_locked($scfg, $mfs_path);
     });
@@ -1033,6 +1172,8 @@ sub moosefs_bdev_release_stale {
 # only if the file is really missing and nothing is using the device.
 sub moosefs_bdev_remove_deleted {
     my ($scfg) = @_;
+
+    return if !moosefs_bdev_check_bridge($scfg);
 
     # If this can't be read, the mount may be broken and files only look missing.
     opendir(my $images, "$scfg->{path}/images") or return;
@@ -1248,7 +1389,7 @@ sub map_volume_locked {
     my $full_path = "$scfg->{path}$mfs_path";
 
     # Check if MooseFS bdev is active
-    if (!moosefs_bdev_is_active($scfg)) {
+    if (!moosefs_bdev_check_bridge($scfg, $storeid)) {
         log_debug "MooseFS bdev is not active, activating it";
         moosefs_start_bdev($scfg, $storeid);
     }
@@ -2007,6 +2148,7 @@ sub volume_export {
 
             # Check if volume is currently mapped to NBD
             if (moosefs_bdev_is_active($scfg)) {
+                moosefs_bdev_check_bridge($scfg);
                 my $list_cmd = mfsbdev_command($scfg, 'list');
                 my $list_output = '';
                 eval {
@@ -2153,6 +2295,11 @@ sub activate_storage {
     moosefs_storage_lock($storeid, sub {
         die "storage '$storeid' is being removed\n" if moosefs_is_being_removed($storeid);
 
+        my $bdev_active = 1;
+        if ($scfg->{mfsbdev}) {
+            $bdev_active = moosefs_bdev_check_bridge($scfg, $storeid);
+        }
+
         # The removal may have unmounted it while this waited for the lock.
         $cache->{mountdata} = PVE::ProcFSTools::parse_proc_mounts();
         if (!moosefs_is_mounted($mfsmaster, $mfsport, $path, $cache->{mountdata}, $mfssubfolder)) {
@@ -2165,7 +2312,7 @@ sub activate_storage {
             moosefs_mount($scfg, $storeid);
         }
 
-        if ($scfg->{mfsbdev} && !moosefs_bdev_is_active($scfg)) {
+        if ($scfg->{mfsbdev} && !$bdev_active) {
             moosefs_start_bdev($scfg, $storeid);
         }
     });

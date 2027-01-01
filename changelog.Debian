@@ -1,3 +1,13 @@
+libpve-storage-custom-moosefs-perl (0.4.1-1) unstable; urgency=medium
+
+  * Refuse to use one NBD socket for block device storages with different
+    MooseFS masters, ports, or subfolders
+  * Check that a running NBD bridge serves the storage's own subfolder
+    instead of opening the wrong file or failing with No such file or
+    directory
+
+ -- Benjamin Arntzen <zorlin@gmail.com>  Fri, 01 Jan 2027 19:35:00 +0800
+
 libpve-storage-custom-moosefs-perl (0.4.0-1) unstable; urgency=medium
 
   * Take snapshots of qcow2 disks with mfsmakesnapshot, also while the VM
