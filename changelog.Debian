@@ -5,8 +5,10 @@ libpve-storage-custom-moosefs-perl (0.4.1-1) unstable; urgency=medium
   * Check that a running NBD bridge serves the storage's own subfolder
     instead of opening the wrong file or failing with No such file or
     directory
+  * Update the bundled mfsbdev to MooseFS CE 4.59.3, with the
+    password-retention fix
 
- -- Benjamin Arntzen <zorlin@gmail.com>  Fri, 01 Jan 2027 19:35:00 +0800
+ -- Benjamin Arntzen <zorlin@gmail.com>  Sat, 02 Jan 2027 12:00:00 +0800
 
 libpve-storage-custom-moosefs-perl (0.4.0-1) unstable; urgency=medium
 

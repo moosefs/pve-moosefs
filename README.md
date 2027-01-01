@@ -44,7 +44,7 @@ Use `apt`, not `dpkg -i`: `apt` also installs the dependencies, such as `patch`.
   | `/usr/share/pve-manager/js/pvemanagerlib.js` | `pve-manager` | the Datacenter summary counts each MooseFS instance once |
 
   The package re-applies the patches when an upgrade of one of those packages replaces a file. A patch that no longer applies is skipped with a warning in the system log (tag `pve-moosefs`). Proxmox then uses its default behavior for that feature. Removing the package reverts the patches. Because of the patches, `dpkg --verify` lists these four files as modified.
-- **Its own `mfsbdev`**, at `/usr/libexec/pve-moosefs/mfsbdev`. The plugin uses this build for block devices, not the `mfsbdev` from the client package. It is MooseFS CE 4.59.2 with the patches from [Zorlin/moosefs-mfsbdev-patches](https://github.com/Zorlin/moosefs-mfsbdev-patches).
+- **Its own `mfsbdev`**, at `/usr/libexec/pve-moosefs/mfsbdev`. The plugin uses this build for block devices, not the `mfsbdev` from the client package. It is MooseFS CE 4.59.3 with the password-retention fix from [Zorlin/moosefs-mfsbdev-patches](https://github.com/Zorlin/moosefs-mfsbdev-patches).
 - **`/etc/logrotate.d/pve-moosefs`**, which rotates the debug log weekly. See [Troubleshooting](#troubleshooting).
 - **`/usr/lib/modprobe.d/pve-moosefs-nbd.conf`**, which sets `nbds_max=64` for the `nbd` module. A node can map up to 64 block devices. To change this, put another value in `/etc/modprobe.d/pve-moosefs-nbd.conf`.
 
