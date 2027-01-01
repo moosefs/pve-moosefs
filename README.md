@@ -91,7 +91,7 @@ pvesm add moosefs moosefs-bdev --path /mnt/pve/moosefs-bdev --mfsmaster mfsmaste
 pvesm add moosefs moosefs-file --path /mnt/pve/moosefs-file --mfsmaster mfsmaster.example.com --mfssubfolder files --content images,rootdir
 ```
 
-To switch a disk later, use Move disk, or Move volume for a container. The move copies the data. Do not point two storages at the same subfolder. A second block device storage with another Master Server or subfolder needs its own `--mfsnbdlink`.
+To switch a disk later, use Move disk, or Move volume for a container. The move copies the data. Do not point two storages at the same subfolder. A second block device storage with another Master Server, port, or subfolder needs its own `--mfsnbdlink`. The plugin refuses to use a socket that another block device storage on the node needs for a different Master Server, port, or subfolder, and the error names the storage to give its own socket.
 
 ## Snapshots, clones, and templates
 

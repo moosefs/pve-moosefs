@@ -94,7 +94,16 @@ test-patches:
 test-api:
 	perl tests/storage-api.pl
 	perl tests/storage-password.pl
+	perl tests/bridge-config.pl
 	perl -T tests/debug-log.pl
+
+# Creates and removes storages on one socket with different subfolders, and
+# checks the plugin refuses them side by side.
+# make test-conflict MASTER=<MooseFS master> SUBFOLDER_A=<existing> SUBFOLDER_B=<existing>
+.PHONY: test-conflict
+test-conflict:
+	@test -n "${MASTER}" && test -n "${SUBFOLDER_A}" && test -n "${SUBFOLDER_B}" || { echo "usage: make test-conflict MASTER=<MooseFS master> SUBFOLDER_A=<existing subfolder> SUBFOLDER_B=<other existing subfolder>"; exit 1; }
+	perl -T tests/nbd-bridge-conflict.pl "${MASTER}" "${SUBFOLDER_A}" "${SUBFOLDER_B}"
 
 # Creates, migrates, clones and destroys test guests, and backs one up to local.
 # make test-guests NBD=<NBD storage> FILE=<file storage> PEER=<other node> VMID=<first of 4 unused IDs>
